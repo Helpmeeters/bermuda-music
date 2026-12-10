@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import logging
 from typing import Any
 
@@ -63,6 +64,32 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+OPTIONS_MENU_OPTIONS: dict[str, str] = {
+    "general": "General & Room Tracking",
+    "floor_players": "Floor Media Players",
+    "area_backups": "Area Backup Players",
+}
+
+
+def _build_floor_label_pairs(floors: list[fr.FloorEntry]) -> list[tuple[str, str]]:
+    """Return (display_label, floor_id) pairs for Home Assistant floors."""
+    base_names = [f.name or f.floor_id for f in floors]
+    counts = Counter(base_names)
+    return [
+        (f"{name} ({f.floor_id})" if counts[name] > 1 else name, f.floor_id)
+        for f, name in zip(floors, base_names, strict=True)
+    ]
+
+
+def _build_area_label_pairs(areas: list[ar.AreaEntry]) -> list[tuple[str, str]]:
+    """Return (display_label, area_id) pairs for Home Assistant areas."""
+    base_names = [a.name or a.id for a in areas]
+    counts = Counter(base_names)
+    return [
+        (f"{name} ({a.id})" if counts[name] > 1 else name, a.id)
+        for a, name in zip(areas, base_names, strict=True)
+    ]
 
 
 def _is_bermuda_available(hass: HomeAssistant) -> bool:
@@ -216,7 +243,7 @@ class BermudaMusicOptionsFlow(OptionsFlow):
         """Show the options menu."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["general", "floor_players", "area_backups"],
+            menu_options=dict(OPTIONS_MENU_OPTIONS),
         )
 
     async def async_step_general(
@@ -369,13 +396,14 @@ class BermudaMusicOptionsFlow(OptionsFlow):
             fr.async_get(self.hass).async_list_floors(),
             key=lambda f: f.name.lower(),
         )
+        floor_pairs = _build_floor_label_pairs(floors)
 
         fields: dict[Any, Any] = {}
-        for floor in floors:
-            suggested = list(existing_floors.get(floor.floor_id, []))
+        for label, floor_id in floor_pairs:
+            suggested = list(existing_floors.get(floor_id, []))
             fields[
                 vol.Optional(
-                    floor.floor_id,
+                    label,
                     description={"suggested_value": suggested},
                 )
             ] = EntitySelector(EntitySelectorConfig(domain="media_player", multiple=True))
@@ -383,12 +411,12 @@ class BermudaMusicOptionsFlow(OptionsFlow):
         if user_input is not None:
             floor_map: dict[str, list[str]] = {}
             all_selected: list[str] = []
-            for floor in floors:
-                selected = user_input.get(floor.floor_id)
+            for label, floor_id in floor_pairs:
+                selected = user_input.get(label)
                 if isinstance(selected, list) and selected:
                     player_list = [str(eid) for eid in selected if eid]
                     if player_list:
-                        floor_map[floor.floor_id] = player_list
+                        floor_map[floor_id] = player_list
                         all_selected.extend(player_list)
 
             _warn_non_groupable_players(self.hass, all_selected)
@@ -425,6 +453,7 @@ class BermudaMusicOptionsFlow(OptionsFlow):
             ),
             key=lambda a: a.name.lower(),
         )
+        area_pairs = _build_area_label_pairs(unmapped_areas)
 
         existing_backups: dict[str, str] = (
             dict(effective.get(CONF_AREA_BACKUP_PLAYERS, {}))
@@ -439,12 +468,12 @@ class BermudaMusicOptionsFlow(OptionsFlow):
 
         fields: dict[Any, Any] = {}
         if player_options:
-            for area in unmapped_areas:
-                existing = existing_backups.get(area.id)
+            for label, area_id in area_pairs:
+                existing = existing_backups.get(area_id)
                 if existing and existing in configured_set:
-                    key = vol.Optional(area.id, description={"suggested_value": existing})
+                    key = vol.Optional(label, description={"suggested_value": existing})
                 else:
-                    key = vol.Optional(area.id)
+                    key = vol.Optional(label)
                 fields[key] = SelectSelector(
                     SelectSelectorConfig(
                         options=player_options,
@@ -454,10 +483,10 @@ class BermudaMusicOptionsFlow(OptionsFlow):
 
         if user_input is not None:
             backup_map: dict[str, str] = {}
-            for area in unmapped_areas:
-                selected = user_input.get(area.id)
+            for label, area_id in area_pairs:
+                selected = user_input.get(label)
                 if isinstance(selected, str) and selected and selected in configured_set:
-                    backup_map[area.id] = selected
+                    backup_map[area_id] = selected
 
             cleaned = dict(self.config_entry.options)
             if backup_map:

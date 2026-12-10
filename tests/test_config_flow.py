@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.bermuda_music.config_flow import OPTIONS_MENU_OPTIONS
 from custom_components.bermuda_music.const import (
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
@@ -342,7 +345,12 @@ async def test_options_flow_defaults_save_and_validation(
     menu = await hass.config_entries.options.async_init(entry.entry_id)
     assert menu["type"] is FlowResultType.MENU
     assert menu["step_id"] == "init"
-    assert menu["menu_options"] == ["general", "floor_players", "area_backups"]
+    assert menu["menu_options"] == OPTIONS_MENU_OPTIONS
+    assert menu["menu_options"] == {
+        "general": "General & Room Tracking",
+        "floor_players": "Floor Media Players",
+        "area_backups": "Area Backup Players",
+    }
 
     result = await hass.config_entries.options.async_configure(
         menu["flow_id"],
@@ -555,13 +563,13 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
     assert floor_form["type"] is FlowResultType.FORM
     assert floor_form["step_id"] == "floor_players"
     floor_keys = [k.schema for k in floor_form["data_schema"].schema]
-    assert floor_keys == [floor_down.floor_id, floor_up.floor_id]  # sorted by name
+    assert floor_keys == [floor_down.name, floor_up.name]  # human-readable names, sorted
 
     floor_saved = await hass.config_entries.options.async_configure(
         floor_form["flow_id"],
         user_input={
-            floor_down.floor_id: [p_floor_down],
-            floor_up.floor_id: [],
+            floor_down.name: [p_floor_down],
+            floor_up.name: [],
         },
     )
     assert floor_saved["type"] is FlowResultType.CREATE_ENTRY
@@ -569,6 +577,16 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
         CONF_DWELL_SECONDS: 5,
         CONF_FLOOR_MEDIA_PLAYERS: {floor_down.floor_id: [p_floor_down]},
     }
+
+    # Re-opening floor_players pre-populates suggested_value on the floor name key
+    menu1_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    floor_reopen = await hass.config_entries.options.async_configure(
+        menu1_reopen["flow_id"],
+        {"next_step_id": "floor_players"},
+    )
+    floor_suggested = {k.schema: k.description for k in floor_reopen["data_schema"].schema}
+    assert floor_suggested[floor_down.name] == {"suggested_value": [p_floor_down]}
+    assert floor_suggested[floor_up.name] == {"suggested_value": []}
 
     # 2. Configure area_backups -> only Hallway (unmapped area) appears, with p_cave/p_kitchen
     menu2 = await hass.config_entries.options.async_init(entry.entry_id)
@@ -579,9 +597,9 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
     assert backup_form["type"] is FlowResultType.FORM
     assert backup_form["step_id"] == "area_backups"
     backup_keys = [k.schema for k in backup_form["data_schema"].schema]
-    assert backup_keys == [hallway.id]
-    assert man_cave.id not in backup_keys
-    assert kitchen.id not in backup_keys
+    assert backup_keys == [hallway.name]
+    assert man_cave.name not in backup_keys
+    assert kitchen.name not in backup_keys
 
     backup_selector = backup_form["data_schema"].schema[
         next(k for k in backup_form["data_schema"].schema)
@@ -593,7 +611,7 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
 
     backup_saved = await hass.config_entries.options.async_configure(
         backup_form["flow_id"],
-        user_input={hallway.id: p_kitchen},
+        user_input={hallway.name: p_kitchen},
     )
     assert backup_saved["type"] is FlowResultType.CREATE_ENTRY
     assert backup_saved["data"] == {
@@ -601,6 +619,16 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
         CONF_FLOOR_MEDIA_PLAYERS: {floor_down.floor_id: [p_floor_down]},
         CONF_AREA_BACKUP_PLAYERS: {hallway.id: p_kitchen},
     }
+
+    # Re-opening area_backups pre-populates suggested_value on the area name key
+    menu2_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    backup_reopen = await hass.config_entries.options.async_configure(
+        menu2_reopen["flow_id"],
+        {"next_step_id": "area_backups"},
+    )
+    hallway_key = next(k for k in backup_reopen["data_schema"].schema)
+    assert hallway_key.schema == hallway.name
+    assert hallway_key.description == {"suggested_value": p_kitchen}
 
     # 3. Updating general options preserves floor_media_players and prunes removed backup players
     menu3 = await hass.config_entries.options.async_init(entry.entry_id)
@@ -679,3 +707,50 @@ async def test_options_flow_empty_floors_and_no_unmapped_areas(
     assert backup_form["data_schema"].schema == {}
     backup_done = await hass.config_entries.options.async_configure(backup_form["flow_id"], {})
     assert backup_done["type"] is FlowResultType.CREATE_ENTRY
+
+
+def test_translations_and_menu_options_stay_in_sync() -> None:
+    """strings.json and translations/en.json are identical and match OPTIONS_MENU_OPTIONS."""
+    component_dir = Path(__file__).resolve().parent.parent / "custom_components" / "bermuda_music"
+    strings_raw = (component_dir / "strings.json").read_text(encoding="utf-8")
+    en_raw = (component_dir / "translations" / "en.json").read_text(encoding="utf-8")
+    assert strings_raw == en_raw
+
+    strings_data = json.loads(strings_raw)
+    init_step = strings_data["options"]["step"]["init"]
+    assert init_step["menu_options"] == OPTIONS_MENU_OPTIONS
+    for step_id in OPTIONS_MENU_OPTIONS:
+        assert step_id in strings_data["options"]["step"]
+        assert strings_data["options"]["step"][step_id]["title"]
+
+
+def test_duplicate_floor_and_area_labels_are_disambiguated() -> None:
+    """Duplicate display names fall back to appending the registry ID."""
+    from types import SimpleNamespace
+
+    from custom_components.bermuda_music.config_flow import (
+        _build_area_label_pairs,
+        _build_floor_label_pairs,
+    )
+
+    floors = [
+        SimpleNamespace(floor_id="main_1", name="Main"),
+        SimpleNamespace(floor_id="main_2", name="Main"),
+        SimpleNamespace(floor_id="attic", name="Attic"),
+    ]
+    assert _build_floor_label_pairs(floors) == [
+        ("Main (main_1)", "main_1"),
+        ("Main (main_2)", "main_2"),
+        ("Attic", "attic"),
+    ]
+
+    areas = [
+        SimpleNamespace(id="bath_1", name="Bathroom"),
+        SimpleNamespace(id="bath_2", name="Bathroom"),
+        SimpleNamespace(id="den", name="Den"),
+    ]
+    assert _build_area_label_pairs(areas) == [
+        ("Bathroom (bath_1)", "bath_1"),
+        ("Bathroom (bath_2)", "bath_2"),
+        ("Den", "den"),
+    ]
