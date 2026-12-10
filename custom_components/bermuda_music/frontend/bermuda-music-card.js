@@ -2,6 +2,7 @@
 
 const CARD_TYPE = "bermuda-music-card";
 const DOMAIN = "bermuda_music";
+const WS_SET_DETAILS_EXPANDED = "bermuda_music/set_details_expanded";
 
 const ROLE_LABELS = {
   area: "Room",
@@ -9,9 +10,43 @@ const ROLE_LABELS = {
   backup: "Backup",
 };
 
+const SVG_SPEAKER_ACTIVE = `
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+    <path d="M14,3.23V5.29C16.89,6.15 19,8.83 19,12C19,15.17 16.89,17.84 14,18.7V20.77C18,19.86 21,16.28 21,12C21,7.72 18,4.14 14,3.23M16.5,12C16.5,10.23 15.5,8.71 14,7.97V16C15.5,15.29 16.5,13.76 16.5,12M3,9V15H7L12,20V4L7,9H3Z"/>
+  </svg>
+`;
+
+const SVG_SPEAKER_OFF = `
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+    <path d="M12,4L9.91,6.09L12,8.18M4.27,3L3,4.27L7.73,9H3V15H7L12,20V13.27L16.25,17.53C15.58,18.04 14.83,18.46 14,18.7V20.77C15.38,20.45 16.63,19.82 17.68,18.96L19.73,21L21,19.73L12,10.73M19,12C19,12.94 18.8,13.82 18.46,14.64L19.97,16.15C20.62,14.91 21,13.5 21,12C21,7.72 18,4.14 14,3.23V5.29C16.89,6.15 19,8.83 19,12M16.5,12C16.5,10.23 15.5,8.71 14,7.97V10.18L16.45,12.63C16.5,12.43 16.5,12.21 16.5,12Z"/>
+  </svg>
+`;
+
+const SVG_SPEAKER_CABINET = `
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+    <path d="M12,12A3,3 0 0,0 9,15A3,3 0 0,0 12,18A3,3 0 0,0 15,15A3,3 0 0,0 12,12M12,20A5,5 0 0,1 7,15A5,5 0 0,1 12,10A5,5 0 0,1 17,15A5,5 0 0,1 12,20M12,4A2,2 0 0,1 14,6A2,2 0 0,1 12,8C10.89,8 10,7.1 10,6C10,4.89 10.89,4 12,4M17,2H7C5.89,2 5,2.89 5,4V20A2,2 0 0,0 7,22H17A2,2 0 0,0 19,20V4C19,2.89 18.1,2 17,2Z"/>
+  </svg>
+`;
+
+const SVG_SPEAKER_MUTED = `
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+    <path d="M5,9V15H9L14,20V4L9,9M18.5,12C18.5,10.23 17.5,8.71 16,7.97V16C17.5,15.29 18.5,13.76 18.5,12Z"/>
+  </svg>
+`;
+
+const SVG_CHEVRON_DOWN = `
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+    <path d="M7.41,8.58L12,13.17L16.59,8.58L18,10L12,16L6,10L7.41,8.58Z"/>
+  </svg>
+`;
+
 const STYLES = `
   :host {
     display: block;
+  }
+
+  [hidden] {
+    display: none !important;
   }
 
   ha-card {
@@ -46,69 +81,108 @@ const STYLES = `
     font-size: 0.92rem;
   }
 
-  .empty-state ha-icon {
-    --mdc-icon-size: 20px;
-    color: var(--disabled-text-color);
+  .empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    color: var(--disabled-text-color, var(--secondary-text-color));
     flex-shrink: 0;
   }
 
   .allocations-section {
-    border-top: 1px solid var(--divider-color);
-    padding: 12px 16px 14px;
+    border-top: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
     display: flex;
     flex-direction: column;
-    gap: 10px;
   }
 
-  .allocations-header {
+  .summary-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
+    gap: 12px;
+    padding: 10px 14px;
+    cursor: pointer;
+    user-select: none;
+    outline: none;
+    transition: background-color 140ms ease;
   }
 
-  .location-pill {
+  .summary-bar:hover {
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.04));
+  }
+
+  .summary-bar:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--primary-color);
+  }
+
+  .summary-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .summary-icon {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    min-width: 0;
-    padding: 4px 10px 4px 8px;
-    border-radius: 999px;
-    background: var(--secondary-background-color);
-    color: var(--primary-text-color);
-    font-size: 0.82rem;
-    font-weight: 500;
-    line-height: 1.25;
-  }
-
-  .location-pill ha-icon {
-    --mdc-icon-size: 15px;
-    color: var(--primary-color);
+    justify-content: center;
+    width: 20px;
+    height: 20px;
     flex-shrink: 0;
+    color: var(--primary-color);
   }
 
-  .location-pill.away ha-icon,
-  .location-pill.unknown ha-icon {
+  .summary-bar.no-speaker .summary-icon {
     color: var(--secondary-text-color);
   }
 
-  .location-pill.unknown {
-    color: var(--secondary-text-color);
+  .summary-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
   }
 
-  .location-text {
+  .summary-speakers {
+    font-size: 0.9rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--primary-text-color);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .summary-bar.no-speaker .summary-speakers {
+    color: var(--secondary-text-color);
+    font-weight: 500;
+  }
+
+  .summary-location {
+    font-size: 0.76rem;
+    line-height: 1.25;
+    color: var(--secondary-text-color);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .summary-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
   .status-badge {
     display: inline-flex;
     align-items: center;
-    padding: 3px 9px;
+    padding: 3px 8px;
     border-radius: 999px;
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     font-weight: 600;
     letter-spacing: 0.01em;
     line-height: 1.3;
@@ -121,9 +195,41 @@ const STYLES = `
   }
 
   .status-badge.preview {
-    background: var(--secondary-background-color);
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.06));
     color: var(--secondary-text-color);
     font-weight: 500;
+  }
+
+  .summary-volume {
+    font-size: 0.8rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--primary-text-color);
+    min-width: 32px;
+    text-align: right;
+  }
+
+  .summary-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    color: var(--secondary-text-color);
+    transition: transform 180ms ease;
+  }
+
+  .summary-bar.expanded .summary-chevron {
+    transform: rotate(180deg);
+  }
+
+  .details-panel {
+    border-top: 1px solid var(--divider-color, rgba(0, 0, 0, 0.08));
+    padding: 8px 16px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
 
   .speaker-list {
@@ -146,7 +252,7 @@ const STYLES = `
   }
 
   .speaker-row:hover {
-    background: var(--secondary-background-color);
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.04));
   }
 
   .speaker-row:focus-visible {
@@ -166,9 +272,13 @@ const STYLES = `
   }
 
   .speaker-icon {
-    --mdc-icon-size: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
     flex-shrink: 0;
-    color: var(--disabled-text-color);
+    color: var(--disabled-text-color, var(--secondary-text-color));
   }
 
   .speaker-row.will-play .speaker-icon {
@@ -176,7 +286,7 @@ const STYLES = `
   }
 
   .speaker-row.offline .speaker-icon {
-    color: var(--error-color);
+    color: var(--error-color, #db4437);
   }
 
   .speaker-info {
@@ -225,7 +335,7 @@ const STYLES = `
     letter-spacing: 0.02em;
     line-height: 1.35;
     flex-shrink: 0;
-    background: var(--secondary-background-color);
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.06));
     background: color-mix(in srgb, var(--primary-color) 14%, transparent);
     color: var(--primary-color);
   }
@@ -239,9 +349,9 @@ const STYLES = `
     font-weight: 600;
     line-height: 1.35;
     flex-shrink: 0;
-    background: var(--secondary-background-color);
-    background: color-mix(in srgb, var(--error-color) 14%, transparent);
-    color: var(--error-color);
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.06));
+    background: color-mix(in srgb, var(--error-color, #db4437) 14%, transparent);
+    color: var(--error-color, #db4437);
   }
 
   .volume-group {
@@ -257,14 +367,14 @@ const STYLES = `
     flex: 1;
     height: 6px;
     border-radius: 999px;
-    background: var(--secondary-background-color);
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.08));
     overflow: hidden;
   }
 
   .volume-fill {
     height: 100%;
     border-radius: 999px;
-    background: var(--disabled-text-color);
+    background: var(--disabled-text-color, rgba(0, 0, 0, 0.25));
     transition: width 180ms ease, background-color 180ms ease;
   }
 
@@ -273,7 +383,7 @@ const STYLES = `
   }
 
   .speaker-row.offline .volume-fill {
-    background: var(--disabled-text-color);
+    background: var(--disabled-text-color, rgba(0, 0, 0, 0.25));
   }
 
   .volume-pct {
@@ -320,6 +430,31 @@ function formatSpeakerSubtitle(item) {
   return "No area assigned";
 }
 
+function formatLocationSubtitle(attrs, isAway) {
+  const areaName =
+    typeof attrs.current_area_name === "string" ? attrs.current_area_name.trim() : "";
+  const floorName =
+    typeof attrs.current_floor_name === "string" ? attrs.current_floor_name.trim() : "";
+
+  if (isAway) {
+    return "Away";
+  }
+  if (areaName && floorName) {
+    return `${areaName} · ${floorName}`;
+  }
+  if (areaName) {
+    return areaName;
+  }
+  if (floorName) {
+    return floorName;
+  }
+  return "Location unknown";
+}
+
+function clampPct(value) {
+  return Math.max(0, Math.min(100, Math.round((Number(value) || 0) * 100)));
+}
+
 class BermudaMusicCard extends HTMLElement {
   constructor() {
     super();
@@ -332,6 +467,8 @@ class BermudaMusicCard extends HTMLElement {
     this._els = null;
     this._lastStateObj = undefined;
     this._lastConfigSig = null;
+    this._lastExpanded = undefined;
+    this._pendingExpanded = null;
   }
 
   static getStubConfig(hass) {
@@ -406,9 +543,14 @@ class BermudaMusicCard extends HTMLElement {
       throw new Error("Invalid configuration");
     }
 
+    const nextEntity = typeof config.entity === "string" ? config.entity.trim() : "";
+    if (this._config && this._config.entity !== nextEntity) {
+      this._pendingExpanded = null;
+    }
+
     this._config = {
       ...config,
-      entity: typeof config.entity === "string" ? config.entity.trim() : "",
+      entity: nextEntity,
       show_inactive: config.show_inactive !== false,
       title: typeof config.title === "string" ? config.title.trim() : "",
     };
@@ -418,7 +560,7 @@ class BermudaMusicCard extends HTMLElement {
     }
 
     this._syncNativeCard();
-    this._render();
+    this._render(true);
   }
 
   set hass(hass) {
@@ -432,6 +574,10 @@ class BermudaMusicCard extends HTMLElement {
   getCardSize() {
     const entityId = this._config?.entity;
     const stateObj = entityId ? this._hass?.states?.[entityId] : null;
+    const expanded = this._getEffectiveExpanded(stateObj);
+    if (!expanded) {
+      return 4;
+    }
     const raw = stateObj?.attributes?.room_allocations;
     const allocations = Array.isArray(raw) ? raw : [];
     const visibleCount =
@@ -445,6 +591,18 @@ class BermudaMusicCard extends HTMLElement {
     return { columns: 12, min_columns: 6, rows: "auto" };
   }
 
+  _getServerExpanded(stateObj) {
+    const serverVal = stateObj?.attributes?.details_expanded;
+    return typeof serverVal === "boolean" ? serverVal : true;
+  }
+
+  _getEffectiveExpanded(stateObj) {
+    if (this._pendingExpanded !== null) {
+      return this._pendingExpanded;
+    }
+    return this._getServerExpanded(stateObj);
+  }
+
   _build() {
     this._shadow.innerHTML = `
       <style>${STYLES}</style>
@@ -452,19 +610,28 @@ class BermudaMusicCard extends HTMLElement {
         <div class="card-title" hidden></div>
         <div class="native-player" hidden></div>
         <div class="empty-state" hidden>
-          <ha-icon icon="mdi:speaker-off"></ha-icon>
+          <span class="empty-icon">${SVG_SPEAKER_OFF}</span>
           <span class="empty-text"></span>
         </div>
         <div class="allocations-section" hidden>
-          <div class="allocations-header">
-            <div class="location-pill">
-              <ha-icon class="location-icon" icon="mdi:map-marker-radius"></ha-icon>
-              <span class="location-text"></span>
+          <div class="summary-bar" role="button" tabindex="0" aria-expanded="true">
+            <div class="summary-main">
+              <span class="summary-icon">${SVG_SPEAKER_ACTIVE}</span>
+              <div class="summary-text">
+                <div class="summary-speakers"></div>
+                <div class="summary-location"></div>
+              </div>
             </div>
-            <span class="status-badge"></span>
+            <div class="summary-meta">
+              <span class="status-badge"></span>
+              <span class="summary-volume" hidden></span>
+              <span class="summary-chevron">${SVG_CHEVRON_DOWN}</span>
+            </div>
           </div>
-          <div class="speaker-list"></div>
-          <div class="allocations-empty" hidden></div>
+          <div class="details-panel">
+            <div class="speaker-list"></div>
+            <div class="allocations-empty" hidden></div>
+          </div>
         </div>
       </ha-card>
     `;
@@ -476,13 +643,51 @@ class BermudaMusicCard extends HTMLElement {
       emptyState: $(".empty-state"),
       emptyText: $(".empty-text"),
       allocationsSection: $(".allocations-section"),
-      locationPill: $(".location-pill"),
-      locationIcon: $(".location-icon"),
-      locationText: $(".location-text"),
+      summaryBar: $(".summary-bar"),
+      summaryIcon: $(".summary-icon"),
+      summarySpeakers: $(".summary-speakers"),
+      summaryLocation: $(".summary-location"),
       statusBadge: $(".status-badge"),
+      summaryVolume: $(".summary-volume"),
+      detailsPanel: $(".details-panel"),
       speakerList: $(".speaker-list"),
       allocationsEmpty: $(".allocations-empty"),
     };
+
+    this._els.summaryBar.addEventListener("click", () => {
+      this._toggleDetails();
+    });
+    this._els.summaryBar.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        this._toggleDetails();
+      }
+    });
+  }
+
+  async _toggleDetails() {
+    const entityId = this._config?.entity;
+    const stateObj = entityId ? this._hass?.states?.[entityId] ?? null : null;
+    const currentExpanded = this._getEffectiveExpanded(stateObj);
+    const nextExpanded = !currentExpanded;
+
+    this._pendingExpanded = nextExpanded;
+    this._render(true);
+
+    if (this._hass && entityId && typeof this._hass.callWS === "function") {
+      try {
+        await this._hass.callWS({
+          type: WS_SET_DETAILS_EXPANDED,
+          entity_id: entityId,
+          expanded: nextExpanded,
+        });
+      } catch {
+        if (this._pendingExpanded === nextExpanded) {
+          this._pendingExpanded = null;
+          this._render(true);
+        }
+      }
+    }
   }
 
   async _syncNativeCard() {
@@ -551,9 +756,7 @@ class BermudaMusicCard extends HTMLElement {
   _createSpeakerRow(item) {
     const isAvailable = item.available !== false;
     const willPlay = Boolean(item.will_play);
-    const pct = isAvailable
-      ? Math.max(0, Math.min(100, Math.round((Number(item.target_volume) || 0) * 100)))
-      : 0;
+    const pct = isAvailable ? clampPct(item.target_volume) : 0;
 
     const row = document.createElement("div");
     row.className = "speaker-row";
@@ -570,16 +773,13 @@ class BermudaMusicCard extends HTMLElement {
     const main = document.createElement("div");
     main.className = "speaker-main";
 
-    const icon = document.createElement("ha-icon");
+    const icon = document.createElement("span");
     icon.className = "speaker-icon";
-    icon.setAttribute(
-      "icon",
-      !isAvailable
-        ? "mdi:speaker-off"
-        : willPlay
-          ? "mdi:speaker"
-          : "mdi:speaker-pause",
-    );
+    icon.innerHTML = !isAvailable
+      ? SVG_SPEAKER_OFF
+      : willPlay
+        ? SVG_SPEAKER_CABINET
+        : SVG_SPEAKER_MUTED;
 
     const info = document.createElement("div");
     info.className = "speaker-info";
@@ -648,18 +848,34 @@ class BermudaMusicCard extends HTMLElement {
     return row;
   }
 
-  _render() {
+  _render(force = false) {
     if (!this._els || !this._config) return;
 
     const entityId = this._config.entity;
     const stateObj = entityId ? this._hass?.states?.[entityId] ?? null : null;
+
+    if (
+      this._pendingExpanded !== null &&
+      typeof stateObj?.attributes?.details_expanded === "boolean" &&
+      stateObj.attributes.details_expanded === this._pendingExpanded
+    ) {
+      this._pendingExpanded = null;
+    }
+
+    const expanded = this._getEffectiveExpanded(stateObj);
     const configSig = `${entityId}|${this._config.show_inactive}|${this._config.title}`;
 
-    if (this._lastStateObj === stateObj && this._lastConfigSig === configSig) {
+    if (
+      !force &&
+      this._lastStateObj === stateObj &&
+      this._lastConfigSig === configSig &&
+      this._lastExpanded === expanded
+    ) {
       return;
     }
     this._lastStateObj = stateObj;
     this._lastConfigSig = configSig;
+    this._lastExpanded = expanded;
 
     const {
       title,
@@ -667,10 +883,13 @@ class BermudaMusicCard extends HTMLElement {
       emptyState,
       emptyText,
       allocationsSection,
-      locationPill,
-      locationIcon,
-      locationText,
+      summaryBar,
+      summaryIcon,
+      summarySpeakers,
+      summaryLocation,
       statusBadge,
+      summaryVolume,
+      detailsPanel,
       speakerList,
       allocationsEmpty,
     } = this._els;
@@ -704,32 +923,7 @@ class BermudaMusicCard extends HTMLElement {
     allocationsSection.hidden = false;
 
     const attrs = stateObj?.attributes ?? {};
-    const areaName =
-      typeof attrs.current_area_name === "string" ? attrs.current_area_name.trim() : "";
-    const floorName =
-      typeof attrs.current_floor_name === "string" ? attrs.current_floor_name.trim() : "";
     const isAway = attrs.away === true;
-
-    locationPill.classList.remove("away", "unknown");
-    if (isAway) {
-      locationPill.classList.add("away");
-      locationIcon.setAttribute("icon", "mdi:home-export-outline");
-      locationText.textContent = "Away";
-    } else if (areaName && floorName) {
-      locationIcon.setAttribute("icon", "mdi:map-marker-radius");
-      locationText.textContent = `${areaName} · ${floorName}`;
-    } else if (areaName) {
-      locationIcon.setAttribute("icon", "mdi:map-marker-radius");
-      locationText.textContent = areaName;
-    } else if (floorName) {
-      locationIcon.setAttribute("icon", "mdi:layers-outline");
-      locationText.textContent = floorName;
-    } else {
-      locationPill.classList.add("unknown");
-      locationIcon.setAttribute("icon", "mdi:map-marker-question-outline");
-      locationText.textContent = "Location unknown";
-    }
-
     const rawAllocations = Array.isArray(attrs.room_allocations)
       ? attrs.room_allocations
       : [];
@@ -739,8 +933,44 @@ class BermudaMusicCard extends HTMLElement {
       stateObj?.state === "paused" ||
       rawAllocations.some((item) => Boolean(item?.is_active));
 
+    const activeTargets = rawAllocations.filter((item) => Boolean(item?.is_active));
+    const projectedTargets = rawAllocations.filter((item) => Boolean(item?.will_play));
+    const targetSpeakers = isAway
+      ? []
+      : isActive && activeTargets.length > 0
+        ? activeTargets
+        : projectedTargets;
+
+    const hasTargets = targetSpeakers.length > 0;
+    summaryBar.classList.toggle("expanded", expanded);
+    summaryBar.classList.toggle("no-speaker", !hasTargets);
+    summaryBar.setAttribute("aria-expanded", expanded ? "true" : "false");
+
+    summaryIcon.innerHTML = hasTargets ? SVG_SPEAKER_ACTIVE : SVG_SPEAKER_OFF;
+    summarySpeakers.textContent = hasTargets
+      ? targetSpeakers.map((item) => item.name || item.entity_id || "Speaker").join(" + ")
+      : "No active speaker";
+    summaryLocation.textContent = formatLocationSubtitle(attrs, isAway);
+
     statusBadge.className = `status-badge ${isActive ? "playing" : "preview"}`;
-    statusBadge.textContent = isActive ? "Playing" : "Preview · If you hit play";
+    statusBadge.textContent = isActive ? "Playing" : "Preview";
+
+    if (hasTargets) {
+      const primary =
+        targetSpeakers.find((item) => item.role === "area") || targetSpeakers[0];
+      const pct = clampPct(primary.target_volume);
+      summaryVolume.textContent = `${pct}%`;
+      summaryVolume.hidden = false;
+    } else {
+      summaryVolume.textContent = "";
+      summaryVolume.hidden = true;
+    }
+
+    detailsPanel.hidden = !expanded;
+
+    if (!expanded) {
+      return;
+    }
 
     const filtered =
       this._config.show_inactive === false

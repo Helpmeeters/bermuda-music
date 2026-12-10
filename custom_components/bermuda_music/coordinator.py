@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import datetime
 import logging
@@ -34,8 +35,10 @@ from homeassistant.helpers.device_registry import EVENT_DEVICE_REGISTRY_UPDATED
 from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.floor_registry import EVENT_FLOOR_REGISTRY_UPDATED
+from homeassistant.helpers.storage import Store
 
 from .const import (
+    ATTR_DETAILS_EXPANDED,
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
     AWAY_SILENCE_ALL,
@@ -51,6 +54,7 @@ from .const import (
     CONF_RESTORE_VOLUMES_ON_STOP,
     CONF_UNMAPPED_ROOM_BEHAVIOR,
     CONF_VOLUME_RAMP_MS,
+    DATA_UI_STORE,
     DEFAULT_AWAY_BEHAVIOR,
     DEFAULT_AWAY_TIMEOUT_SECONDS,
     DEFAULT_DWELL_SECONDS,
@@ -61,11 +65,54 @@ from .const import (
     DOMAIN,
     REPAIR_PLAYER_MISSING,
     REPAIR_PLAYER_NO_AREA,
+    STORAGE_VERSION,
+    UI_STORAGE_KEY,
 )
 from .room_resolver import RoomResolver, RoomState
 from .volume_controller import SpeakerOwnershipRegistry, VolumeController
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class UiStateStore:
+    """Shared Home Assistant Store for per-entry dashboard card UI state."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        """Initialize UI state store."""
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, UI_STORAGE_KEY)
+        self._data: dict[str, dict[str, Any]] | None = None
+        self._lock = asyncio.Lock()
+
+    async def _async_ensure_loaded(self) -> dict[str, dict[str, Any]]:
+        """Load UI state data from Store if not yet cached."""
+        if self._data is None:
+            loaded = await self._store.async_load()
+            self._data = (
+                {str(k): dict(v) for k, v in loaded.items() if isinstance(v, dict)}
+                if isinstance(loaded, dict)
+                else {}
+            )
+        return self._data
+
+    async def async_get_details_expanded(self, entry_id: str) -> bool:
+        """Return persisted details_expanded flag for entry_id (defaults to True)."""
+        async with self._lock:
+            data = await self._async_ensure_loaded()
+            entry_state = data.get(entry_id)
+            if isinstance(entry_state, dict) and isinstance(
+                entry_state.get(ATTR_DETAILS_EXPANDED), bool
+            ):
+                return entry_state[ATTR_DETAILS_EXPANDED]
+            return True
+
+    async def async_set_details_expanded(self, entry_id: str, expanded: bool) -> None:
+        """Persist details_expanded flag for entry_id."""
+        async with self._lock:
+            data = await self._async_ensure_loaded()
+            entry_state = dict(data.get(entry_id) or {})
+            entry_state[ATTR_DETAILS_EXPANDED] = bool(expanded)
+            data[entry_id] = entry_state
+            await self._store.async_save(data)
 
 
 class BermudaMusicCoordinator:
@@ -135,6 +182,27 @@ class BermudaMusicCoordinator:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._away_timer_cancel: CALLBACK_TYPE | None = None
         self._started = False
+        self._details_expanded: bool = True
+        domain_data = hass.data.setdefault(DOMAIN, {})
+        ui_store = domain_data.get(DATA_UI_STORE)
+        if not isinstance(ui_store, UiStateStore):
+            ui_store = UiStateStore(hass)
+            domain_data[DATA_UI_STORE] = ui_store
+        self._ui_store: UiStateStore = ui_store
+
+    @property
+    def details_expanded(self) -> bool:
+        """Return whether player details are expanded in the dashboard card."""
+        return self._details_expanded
+
+    async def async_set_details_expanded(self, expanded: bool) -> None:
+        """Persist details_expanded state and notify listeners immediately."""
+        self._details_expanded = bool(expanded)
+        await self._ui_store.async_set_details_expanded(
+            self.entry.entry_id,
+            self._details_expanded,
+        )
+        self._notify_listeners()
 
     @property
     def instance_name(self) -> str:
@@ -204,6 +272,9 @@ class BermudaMusicCoordinator:
             return
         self._started = True
 
+        self._details_expanded = await self._ui_store.async_get_details_expanded(
+            self.entry.entry_id
+        )
         await self.volume_controller.async_recover_snapshots()
         await self.room_resolver.async_start()
 

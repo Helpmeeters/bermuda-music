@@ -82,7 +82,7 @@ Open **Configure** on any Bermuda Music entry to access:
 
 Bermuda Music automatically registers the custom Lovelace card `type: custom:bermuda-music-card` (served at `/bermuda_music/bermuda-music-card.js`) with no separate frontend installation required.
 
-It wraps the native Home Assistant `media-control` card and adds a live room-allocation panel driven by the player's `room_allocations` attribute—showing your current room/floor and every speaker's target volume even while idle, so you can see where audio will play before hitting **Play**.
+It wraps the native Home Assistant `media-control` card with a clickable active/projected speaker summary bar (showing the current speaker(s), room/floor, status, and target volume) that expands or collapses the live room-allocation panel—persisted server-side across reloads—driven by the player's `room_allocations` and `details_expanded` attributes so you can see where audio will play even before hitting **Play**.
 
 Example YAML:
 
@@ -98,7 +98,7 @@ Or pick **Bermuda Music Card** directly from the Home Assistant dashboard card p
 
 Each configured instance creates a device with:
 
-- `media_player.<name>` — The virtual follow-me media player (exposing `room_allocations`, `current_area_id`, `current_area_name`, `current_floor_id`, `current_floor_name`, `active_players`, `leader_player`, `grouped_players`, and `away` attributes).
+- `media_player.<name>` — The virtual follow-me media player (exposing `room_allocations`, `details_expanded`, `current_area_id`, `current_area_name`, `current_floor_id`, `current_floor_name`, `active_players`, `leader_player`, `grouped_players`, and `away` attributes).
 - `sensor.<name>_current_room` — Diagnostic sensor reporting the resolved room (with source sensor and active speaker details in its attributes).
 
 ## Roadmap

@@ -9,17 +9,33 @@ import subprocess
 from unittest.mock import patch
 
 import pytest
-from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.typing import (
+    ClientSessionGenerator,
+    WebSocketGenerator,
+)
 
-from custom_components.bermuda_music.const import DOMAIN
+from custom_components.bermuda_music.const import (
+    ATTR_DETAILS_EXPANDED,
+    CONF_LOCATION_SENSOR,
+    CONF_MEDIA_PLAYERS,
+    CONF_NAME,
+    DATA_UI_STORE,
+    DOMAIN,
+)
 from custom_components.bermuda_music.frontend import (
     CARD_URL,
     DATA_FRONTEND_REGISTERED,
+    DATA_WS_REGISTERED,
     DEFAULT_CARD_VERSION,
+    WS_TYPE_SET_DETAILS_EXPANDED,
     async_register_frontend,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
+
+from .conftest import create_area, setup_recording_speakers
 
 CARD_JS_PATH = (
     Path(__file__).resolve().parent.parent
@@ -44,6 +60,10 @@ def test_card_js_exists_and_contains_required_markers() -> None:
         "getConfigForm",
         "media-control",
         "room_allocations",
+        "details_expanded",
+        "bermuda_music/set_details_expanded",
+        "summary-bar",
+        "[hidden]",
     ):
         assert marker in content
 
@@ -101,3 +121,107 @@ async def test_async_register_frontend_fallback_version_without_http(
         await async_register_frontend(hass)
 
     mock_add_extra_js_url.assert_called_once_with(hass, f"{CARD_URL}?v={DEFAULT_CARD_VERSION}")
+    assert hass.data[DOMAIN][DATA_WS_REGISTERED] is True
+
+
+async def test_ws_set_details_expanded_updates_attribute_and_persists(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """WS command updates details_expanded attribute, persists in Store, and handles errors."""
+    area_office = create_area(hass, "Man Cave")
+    _, players = await setup_recording_speakers(
+        hass,
+        [
+            {
+                "key": "office",
+                "object_id": "manlydoot",
+                "area_id": area_office.id,
+                "volume_level": 0.30,
+            },
+        ],
+    )
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew Music",
+        data={
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [players["office"]],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    mp_entity_id = er.async_get(hass).async_get_entity_id(
+        "media_player", DOMAIN, f"{entry.entry_id}_media_player"
+    )
+    assert mp_entity_id is not None
+
+    initial_state = hass.states.get(mp_entity_id)
+    assert initial_state is not None
+    assert initial_state.attributes[ATTR_DETAILS_EXPANDED] is True
+
+    ws_client = await hass_ws_client(hass)
+
+    # Collapse via WS
+    await ws_client.send_json(
+        {
+            "id": 1,
+            "type": WS_TYPE_SET_DETAILS_EXPANDED,
+            "entity_id": mp_entity_id,
+            "expanded": False,
+        }
+    )
+    resp = await ws_client.receive_json()
+    assert resp["success"] is True
+    assert resp["result"] == {"entity_id": mp_entity_id, "expanded": False}
+    await hass.async_block_till_done()
+
+    collapsed_state = hass.states.get(mp_entity_id)
+    assert collapsed_state is not None
+    assert collapsed_state.attributes[ATTR_DETAILS_EXPANDED] is False
+
+    # Unknown entity returns not_found
+    await ws_client.send_json(
+        {
+            "id": 2,
+            "type": WS_TYPE_SET_DETAILS_EXPANDED,
+            "entity_id": "media_player.nonexistent_bermuda",
+            "expanded": True,
+        }
+    )
+    err_resp = await ws_client.receive_json()
+    assert err_resp["success"] is False
+    assert err_resp["error"]["code"] == "not_found"
+
+    # Unload, drop in-memory UI store cache to simulate HA restart, and reload from Store
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.data[DOMAIN].pop(DATA_UI_STORE, None)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    reloaded_state = hass.states.get(mp_entity_id)
+    assert reloaded_state is not None
+    assert reloaded_state.attributes[ATTR_DETAILS_EXPANDED] is False
+
+    # Expand back to True via WS
+    await ws_client.send_json(
+        {
+            "id": 3,
+            "type": WS_TYPE_SET_DETAILS_EXPANDED,
+            "entity_id": mp_entity_id,
+            "expanded": True,
+        }
+    )
+    resp2 = await ws_client.receive_json()
+    assert resp2["success"] is True
+    assert resp2["result"] == {"entity_id": mp_entity_id, "expanded": True}
+    await hass.async_block_till_done()
+
+    expanded_state = hass.states.get(mp_entity_id)
+    assert expanded_state is not None
+    assert expanded_state.attributes[ATTR_DETAILS_EXPANDED] is True

@@ -11,6 +11,7 @@ __all__ = [
     "ATTR_CURRENT_AREA_NAME",
     "ATTR_CURRENT_FLOOR_ID",
     "ATTR_CURRENT_FLOOR_NAME",
+    "ATTR_DETAILS_EXPANDED",
     "ATTR_GROUPED_PLAYERS",
     "ATTR_LEADER_PLAYER",
     "ATTR_ROOM_ALLOCATIONS",
@@ -34,6 +35,7 @@ __all__ = [
     "DATA_COORDINATORS",
     "DATA_OWNERSHIP",
     "DATA_SHUTDOWN_REGISTERED",
+    "DATA_UI_STORE",
     "DEFAULT_AWAY_BEHAVIOR",
     "DEFAULT_AWAY_TIMEOUT_SECONDS",
     "DEFAULT_DWELL_SECONDS",
@@ -56,6 +58,7 @@ __all__ = [
     "ROLE_INACTIVE",
     "STORAGE_KEY_PREFIX",
     "STORAGE_VERSION",
+    "UI_STORAGE_KEY",
     "UNMAPPED_KEEP_LAST",
     "UNMAPPED_ROOM_BEHAVIORS",
     "UNMAPPED_SILENCE_ALL",
@@ -114,6 +117,7 @@ ECHO_VOLUME_TOLERANCE: Final = 0.02
 RAMP_STEP_INTERVAL_S: Final = 0.08
 STORAGE_VERSION: Final = 1
 STORAGE_KEY_PREFIX: Final = f"{DOMAIN}_session"
+UI_STORAGE_KEY: Final = f"{DOMAIN}_ui_state"
 
 # Repair issue prefixes
 REPAIR_PLAYER_MISSING: Final = "player_missing"
@@ -123,12 +127,14 @@ REPAIR_PLAYER_NO_AREA: Final = "player_no_area"
 DATA_OWNERSHIP: Final = "speaker_ownership"
 DATA_COORDINATORS: Final = "coordinators"
 DATA_SHUTDOWN_REGISTERED: Final = "shutdown_registered"
+DATA_UI_STORE: Final = "ui_store"
 
 # State / diagnostic attributes
 ATTR_CURRENT_AREA_ID: Final = "current_area_id"
 ATTR_CURRENT_AREA_NAME: Final = "current_area_name"
 ATTR_CURRENT_FLOOR_ID: Final = "current_floor_id"
 ATTR_CURRENT_FLOOR_NAME: Final = "current_floor_name"
+ATTR_DETAILS_EXPANDED: Final = "details_expanded"
 ATTR_ACTIVE_PLAYERS: Final = "active_players"
 ATTR_LEADER_PLAYER: Final = "leader_player"
 ATTR_GROUPED_PLAYERS: Final = "grouped_players"

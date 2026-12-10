@@ -17,6 +17,7 @@ from custom_components.bermuda_music.const import (
     ATTR_CURRENT_AREA_ID,
     ATTR_CURRENT_FLOOR_ID,
     ATTR_CURRENT_FLOOR_NAME,
+    ATTR_DETAILS_EXPANDED,
     ATTR_GROUPED_PLAYERS,
     ATTR_LEADER_PLAYER,
     ATTR_ROOM_ALLOCATIONS,
@@ -34,6 +35,8 @@ from custom_components.bermuda_music.const import (
     CONF_PERSON_ENTITY,
     CONF_RESTORE_VOLUMES_ON_STOP,
     CONF_VOLUME_RAMP_MS,
+    DATA_COORDINATORS,
+    DATA_UI_STORE,
     DOMAIN,
     ROLE_AREA,
     ROLE_BACKUP,
@@ -867,3 +870,36 @@ async def test_room_allocations_floor_players_and_backup_e2e(
         a["will_play"] is False and a["target_volume"] == 0.0 and a["is_active"] is False
         for a in away_mp.attributes[ATTR_ROOM_ALLOCATIONS]
     )
+
+
+async def test_details_expanded_persists_across_coordinator_restart(
+    hass: HomeAssistant,
+) -> None:
+    """details_expanded defaults to True, updates immediately, and persists across restarts."""
+    entry, _, _, _ = await _setup_three_room_entry(hass)
+    mp_entity_id = er.async_get(hass).async_get_entity_id(
+        "media_player", DOMAIN, f"{entry.entry_id}_media_player"
+    )
+    assert mp_entity_id is not None
+
+    state = hass.states.get(mp_entity_id)
+    assert state is not None
+    assert state.attributes[ATTR_DETAILS_EXPANDED] is True
+
+    coordinator = hass.data[DOMAIN][DATA_COORDINATORS][entry.entry_id]
+    await coordinator.async_set_details_expanded(False)
+    await hass.async_block_till_done()
+
+    updated = hass.states.get(mp_entity_id)
+    assert updated is not None
+    assert updated.attributes[ATTR_DETAILS_EXPANDED] is False
+
+    # Simulate HA restart by unloading and dropping in-memory UI store cache
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.data[DOMAIN].pop(DATA_UI_STORE, None)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    restarted = hass.states.get(mp_entity_id)
+    assert restarted is not None
+    assert restarted.attributes[ATTR_DETAILS_EXPANDED] is False
