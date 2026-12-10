@@ -14,6 +14,7 @@ from .const import (
     PLATFORMS,
 )
 from .coordinator import BermudaMusicCoordinator
+from .frontend import async_register_frontend
 from .volume_controller import SpeakerOwnershipRegistry
 
 
@@ -27,6 +28,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             DATA_SHUTDOWN_REGISTERED: False,
         },
     )
+    await async_register_frontend(hass)
     ownership: SpeakerOwnershipRegistry = domain_data.setdefault(
         DATA_OWNERSHIP, SpeakerOwnershipRegistry()
     )

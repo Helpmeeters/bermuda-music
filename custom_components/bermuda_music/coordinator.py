@@ -29,17 +29,21 @@ from homeassistant.helpers import (
     entity_registry as er,
     issue_registry as ir,
 )
+from homeassistant.helpers.area_registry import EVENT_AREA_REGISTRY_UPDATED
 from homeassistant.helpers.device_registry import EVENT_DEVICE_REGISTRY_UPDATED
 from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.floor_registry import EVENT_FLOOR_REGISTRY_UPDATED
 
 from .const import (
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
     AWAY_SILENCE_ALL,
+    CONF_AREA_BACKUP_PLAYERS,
     CONF_AWAY_BEHAVIOR,
     CONF_AWAY_TIMEOUT_SECONDS,
     CONF_DWELL_SECONDS,
+    CONF_FLOOR_MEDIA_PLAYERS,
     CONF_LOCATION_SENSOR,
     CONF_MEDIA_PLAYERS,
     CONF_NAME,
@@ -80,6 +84,18 @@ class BermudaMusicCoordinator:
 
         self._instance_name: str = str(config.get(CONF_NAME) or entry.title or DEFAULT_NAME)
         self._media_players: list[str] = list(config.get(CONF_MEDIA_PLAYERS, []))
+        raw_floor_players = config.get(CONF_FLOOR_MEDIA_PLAYERS, {})
+        self._floor_media_players: dict[str, list[str]] = (
+            {str(fid): list(eids) for fid, eids in raw_floor_players.items() if eids}
+            if isinstance(raw_floor_players, dict)
+            else {}
+        )
+        raw_area_backups = config.get(CONF_AREA_BACKUP_PLAYERS, {})
+        self._area_backup_players: dict[str, str] = (
+            {str(aid): str(eid) for aid, eid in raw_area_backups.items() if eid}
+            if isinstance(raw_area_backups, dict)
+            else {}
+        )
         self._location_sensor: str = str(config[CONF_LOCATION_SENSOR])
         raw_person = config.get(CONF_PERSON_ENTITY)
         self._person_entity: str | None = str(raw_person) if raw_person else None
@@ -111,6 +127,8 @@ class BermudaMusicCoordinator:
             volume_ramp_ms=self._volume_ramp_ms,
             restore_volumes_on_stop=self._restore_volumes_on_stop,
             unmapped_room_behavior=self._unmapped_room_behavior,
+            floor_media_players=self._floor_media_players,
+            area_backup_players=self._area_backup_players,
         )
 
         self._listeners: list[Callable[[], None]] = []
@@ -127,6 +145,16 @@ class BermudaMusicCoordinator:
     def media_players(self) -> list[str]:
         """Return the configured media_player entity_ids."""
         return list(self._media_players)
+
+    @property
+    def floor_media_players(self) -> dict[str, list[str]]:
+        """Return the configured floor_id -> media_player entity_ids mapping."""
+        return {fid: list(eids) for fid, eids in self._floor_media_players.items()}
+
+    @property
+    def area_backup_players(self) -> dict[str, str]:
+        """Return the configured area_id -> backup media_player entity_id mapping."""
+        return dict(self._area_backup_players)
 
     @property
     def location_sensor(self) -> str:
@@ -179,11 +207,12 @@ class BermudaMusicCoordinator:
         await self.volume_controller.async_recover_snapshots()
         await self.room_resolver.async_start()
 
-        if self._media_players:
+        managed_players = self.volume_controller.all_managed_players
+        if managed_players:
             self._unsubs.append(
                 async_track_state_change_event(
                     self.hass,
-                    self._media_players,
+                    managed_players,
                     self._handle_player_state_change,
                 )
             )
@@ -196,6 +225,18 @@ class BermudaMusicCoordinator:
         self._unsubs.append(
             self.hass.bus.async_listen(
                 EVENT_DEVICE_REGISTRY_UPDATED,
+                self._handle_registry_updated,
+            )
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                EVENT_AREA_REGISTRY_UPDATED,
+                self._handle_registry_updated,
+            )
+        )
+        self._unsubs.append(
+            self.hass.bus.async_listen(
+                EVENT_FLOOR_REGISTRY_UPDATED,
                 self._handle_registry_updated,
             )
         )
@@ -398,11 +439,12 @@ class BermudaMusicCoordinator:
 
     @callback
     def _handle_registry_updated(self, event: Event[Any]) -> None:
-        """Re-check repair issues and re-route audio if a player or device changed."""
+        """Re-check repair issues and re-route audio if a player, area, or floor changed."""
+        managed = self.volume_controller.all_managed_players
         if event.event_type == EVENT_ENTITY_REGISTRY_UPDATED:
             entity_id = event.data.get("entity_id")
             old_entity_id = event.data.get("old_entity_id")
-            if entity_id not in self._media_players and old_entity_id not in self._media_players:
+            if entity_id not in managed and old_entity_id not in managed:
                 return
         elif event.event_type == EVENT_DEVICE_REGISTRY_UPDATED:
             device_id = event.data.get("device_id")
@@ -411,7 +453,7 @@ class BermudaMusicCoordinator:
             linked_to_player = any(
                 (reg_entry := ent_reg.async_get(eid)) is not None
                 and reg_entry.device_id == device_id
-                for eid in self._media_players
+                for eid in managed
             )
             if not linked_to_player and "area_id" not in changes:
                 return
@@ -439,7 +481,7 @@ class BermudaMusicCoordinator:
         unassigned_set = set(unassigned)
 
         active_issues: set[str] = set()
-        for entity_id in self._media_players:
+        for entity_id in self.volume_controller.all_managed_players:
             missing_issue_id = f"{REPAIR_PLAYER_MISSING}_{self.entry.entry_id}_{entity_id}"
             no_area_issue_id = f"{REPAIR_PLAYER_NO_AREA}_{self.entry.entry_id}_{entity_id}"
 

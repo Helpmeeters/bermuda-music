@@ -19,6 +19,7 @@ async def async_get_config_entry_diagnostics(
     coordinator: BermudaMusicCoordinator = hass.data[DOMAIN][DATA_COORDINATORS][entry.entry_id]
     room_state = coordinator.room_state
     vc = coordinator.volume_controller
+    alloc_area_id = vc.current_area_id if vc.is_active else room_state.area_id
 
     return {
         "entry": {
@@ -45,6 +46,12 @@ async def async_get_config_entry_diagnostics(
             "remembered_volumes": vc.remembered_volumes,
         },
         "player_to_area": {
-            entity_id: vc.resolve_player_area(entity_id) for entity_id in coordinator.media_players
+            entity_id: vc.resolve_player_area(entity_id) for entity_id in vc.all_managed_players
         },
+        "floor_media_players": coordinator.floor_media_players,
+        "area_backup_players": coordinator.area_backup_players,
+        "room_allocations": vc.compute_room_allocations(
+            alloc_area_id,
+            is_away=room_state.is_away,
+        ),
     }

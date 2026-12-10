@@ -16,7 +16,12 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import ATTR_SUPPORTED_FEATURES
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+    floor_registry as fr,
+)
 from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
@@ -24,17 +29,21 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
 )
 
 from .const import (
     AWAY_BEHAVIORS,
     BERMUDA_DOMAIN,
+    CONF_AREA_BACKUP_PLAYERS,
     CONF_AWAY_BEHAVIOR,
     CONF_AWAY_TIMEOUT_SECONDS,
     CONF_DWELL_SECONDS,
+    CONF_FLOOR_MEDIA_PLAYERS,
     CONF_LOCATION_SENSOR,
     CONF_MEDIA_PLAYERS,
     CONF_NAME,
@@ -63,20 +72,35 @@ def _is_bermuda_available(hass: HomeAssistant) -> bool:
     )
 
 
-def _player_has_area(hass: HomeAssistant, entity_id: str) -> bool:
-    """Return True if the media player or its device is assigned to an Area."""
+def _resolve_player_area(hass: HomeAssistant, entity_id: str) -> str | None:
+    """Return the Area ID assigned to the media player entity or its device."""
     ent_reg = er.async_get(hass)
     ent_entry = ent_reg.async_get(entity_id)
     if ent_entry is None:
-        return False
+        return None
     if ent_entry.area_id:
-        return True
+        return ent_entry.area_id
     if ent_entry.device_id:
         dev_reg = dr.async_get(hass)
         device = dev_reg.async_get(ent_entry.device_id)
         if device is not None and device.area_id:
-            return True
-    return False
+            return device.area_id
+    return None
+
+
+def _player_has_area(hass: HomeAssistant, entity_id: str) -> bool:
+    """Return True if the media player or its device is assigned to an Area."""
+    return _resolve_player_area(hass, entity_id) is not None
+
+
+def _player_label(hass: HomeAssistant, entity_id: str) -> str:
+    """Return friendly name for entity_id, falling back to entity_id."""
+    state = hass.states.get(entity_id)
+    if state is not None:
+        friendly_name = state.attributes.get("friendly_name")
+        if isinstance(friendly_name, str) and friendly_name:
+            return friendly_name
+    return entity_id
 
 
 def _validate_inputs(
@@ -181,12 +205,25 @@ class BermudaMusicConfigFlow(ConfigFlow, domain=DOMAIN):
 class BermudaMusicOptionsFlow(OptionsFlow):
     """Handle options flow for Helpmeet: Bermuda Music."""
 
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Manage the options."""
-        effective: dict[str, Any] = {
+    def _effective_options(self) -> dict[str, Any]:
+        """Return merged config entry data and options."""
+        return {
             **self.config_entry.data,
             **self.config_entry.options,
         }
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the options menu."""
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["general", "floor_players", "area_backups"],
+        )
+
+    async def async_step_general(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Manage general speakers, tracking, dwell, and transition options."""
+        effective = self._effective_options()
         errors: dict[str, str] = {}
 
         schema = vol.Schema(
@@ -291,12 +328,145 @@ class BermudaMusicOptionsFlow(OptionsFlow):
                 elif CONF_PERSON_ENTITY in self.config_entry.data:
                     cleaned[CONF_PERSON_ENTITY] = None
 
+                existing_floors = effective.get(CONF_FLOOR_MEDIA_PLAYERS)
+                if isinstance(existing_floors, dict) and existing_floors:
+                    cleaned[CONF_FLOOR_MEDIA_PLAYERS] = {
+                        str(fid): list(eids) for fid, eids in existing_floors.items() if eids
+                    }
+
+                existing_backups = effective.get(CONF_AREA_BACKUP_PLAYERS)
+                if isinstance(existing_backups, dict) and existing_backups:
+                    players_set = set(players)
+                    pruned_backups = {
+                        str(aid): str(eid)
+                        for aid, eid in existing_backups.items()
+                        if eid in players_set
+                    }
+                    if pruned_backups:
+                        cleaned[CONF_AREA_BACKUP_PLAYERS] = pruned_backups
+
                 return self.async_create_entry(title="", data=cleaned)
 
             schema = self.add_suggested_values_to_schema(schema, user_input)
 
         return self.async_show_form(
-            step_id="init",
+            step_id="general",
             data_schema=schema,
             errors=errors,
+        )
+
+    async def async_step_floor_players(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Assign whole-floor media players for each Home Assistant Floor."""
+        effective = self._effective_options()
+        existing_floors: dict[str, list[str]] = (
+            dict(effective.get(CONF_FLOOR_MEDIA_PLAYERS, {}))
+            if isinstance(effective.get(CONF_FLOOR_MEDIA_PLAYERS), dict)
+            else {}
+        )
+        floors = sorted(
+            fr.async_get(self.hass).async_list_floors(),
+            key=lambda f: f.name.lower(),
+        )
+
+        fields: dict[Any, Any] = {}
+        for floor in floors:
+            suggested = list(existing_floors.get(floor.floor_id, []))
+            fields[
+                vol.Optional(
+                    floor.floor_id,
+                    description={"suggested_value": suggested},
+                )
+            ] = EntitySelector(EntitySelectorConfig(domain="media_player", multiple=True))
+
+        if user_input is not None:
+            floor_map: dict[str, list[str]] = {}
+            all_selected: list[str] = []
+            for floor in floors:
+                selected = user_input.get(floor.floor_id)
+                if isinstance(selected, list) and selected:
+                    player_list = [str(eid) for eid in selected if eid]
+                    if player_list:
+                        floor_map[floor.floor_id] = player_list
+                        all_selected.extend(player_list)
+
+            _warn_non_groupable_players(self.hass, all_selected)
+            cleaned = dict(self.config_entry.options)
+            if floor_map:
+                cleaned[CONF_FLOOR_MEDIA_PLAYERS] = floor_map
+            else:
+                cleaned.pop(CONF_FLOOR_MEDIA_PLAYERS, None)
+            return self.async_create_entry(title="", data=cleaned)
+
+        return self.async_show_form(
+            step_id="floor_players",
+            data_schema=vol.Schema(fields),
+        )
+
+    async def async_step_area_backups(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Assign optional backup speakers for areas without a direct speaker."""
+        effective = self._effective_options()
+        configured_players: list[str] = list(effective.get(CONF_MEDIA_PLAYERS, []))
+        configured_set = set(configured_players)
+        mapped_area_ids = {
+            area_id
+            for eid in configured_players
+            if (area_id := _resolve_player_area(self.hass, eid)) is not None
+        }
+
+        unmapped_areas = sorted(
+            (
+                area
+                for area in ar.async_get(self.hass).async_list_areas()
+                if area.id not in mapped_area_ids
+            ),
+            key=lambda a: a.name.lower(),
+        )
+
+        existing_backups: dict[str, str] = (
+            dict(effective.get(CONF_AREA_BACKUP_PLAYERS, {}))
+            if isinstance(effective.get(CONF_AREA_BACKUP_PLAYERS), dict)
+            else {}
+        )
+
+        player_options = [
+            SelectOptionDict(value=eid, label=_player_label(self.hass, eid))
+            for eid in configured_players
+        ]
+
+        fields: dict[Any, Any] = {}
+        if player_options:
+            for area in unmapped_areas:
+                existing = existing_backups.get(area.id)
+                if existing and existing in configured_set:
+                    key = vol.Optional(area.id, description={"suggested_value": existing})
+                else:
+                    key = vol.Optional(area.id)
+                fields[key] = SelectSelector(
+                    SelectSelectorConfig(
+                        options=player_options,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                )
+
+        if user_input is not None:
+            backup_map: dict[str, str] = {}
+            for area in unmapped_areas:
+                selected = user_input.get(area.id)
+                if isinstance(selected, str) and selected and selected in configured_set:
+                    backup_map[area.id] = selected
+
+            cleaned = dict(self.config_entry.options)
+            if backup_map:
+                cleaned[CONF_AREA_BACKUP_PLAYERS] = backup_map
+            else:
+                cleaned.pop(CONF_AREA_BACKUP_PLAYERS, None)
+            return self.async_create_entry(title="", data=cleaned)
+
+        return self.async_show_form(
+            step_id="area_backups",
+            data_schema=vol.Schema(fields),
         )

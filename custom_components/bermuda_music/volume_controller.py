@@ -30,7 +30,12 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+    floor_registry as fr,
+)
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -41,6 +46,10 @@ from .const import (
     ECHO_SUPPRESSION_SECONDS,
     ECHO_VOLUME_TOLERANCE,
     RAMP_STEP_INTERVAL_S,
+    ROLE_AREA,
+    ROLE_BACKUP,
+    ROLE_FLOOR,
+    ROLE_INACTIVE,
     STORAGE_KEY_PREFIX,
     STORAGE_VERSION,
     UNMAPPED_KEEP_LAST,
@@ -127,6 +136,8 @@ class VolumeController:
         volume_ramp_ms: int = DEFAULT_VOLUME_RAMP_MS,
         restore_volumes_on_stop: bool = DEFAULT_RESTORE_VOLUMES_ON_STOP,
         unmapped_room_behavior: str = DEFAULT_UNMAPPED_ROOM_BEHAVIOR,
+        floor_media_players: dict[str, list[str]] | None = None,
+        area_backup_players: dict[str, str] | None = None,
     ) -> None:
         self._hass = hass
         self._entry_id = entry_id
@@ -135,6 +146,12 @@ class VolumeController:
         self._volume_ramp_ms = volume_ramp_ms
         self._restore_volumes_on_stop = restore_volumes_on_stop
         self._unmapped_room_behavior = unmapped_room_behavior
+        self._floor_media_players: dict[str, list[str]] = {
+            str(fid): list(eids) for fid, eids in (floor_media_players or {}).items() if eids
+        }
+        self._area_backup_players: dict[str, str] = {
+            str(aid): str(eid) for aid, eid in (area_backup_players or {}).items() if eid
+        }
 
         self._store: Store[dict[str, Any]] = Store(
             hass,
@@ -189,6 +206,22 @@ class VolumeController:
         """Return a copy of the per-area remembered volume map."""
         return dict(self._remembered_volumes)
 
+    @property
+    def all_managed_players(self) -> list[str]:
+        """Return deduplicated ordered list of standard and floor media players."""
+        seen: set[str] = set()
+        managed: list[str] = []
+        for entity_id in self._media_players:
+            if entity_id not in seen:
+                seen.add(entity_id)
+                managed.append(entity_id)
+        for entity_ids in self._floor_media_players.values():
+            for entity_id in entity_ids:
+                if entity_id not in seen:
+                    seen.add(entity_id)
+                    managed.append(entity_id)
+        return managed
+
     def set_remembered_volumes(self, volumes: dict[str, float]) -> None:
         """Replace remembered per-area volumes (e.g. from RestoreEntity)."""
         self._remembered_volumes = {area_id: _clamp_volume(vol) for area_id, vol in volumes.items()}
@@ -200,6 +233,8 @@ class VolumeController:
         volume_ramp_ms: int | None = None,
         restore_volumes_on_stop: bool | None = None,
         unmapped_room_behavior: str | None = None,
+        floor_media_players: dict[str, list[str]] | None = None,
+        area_backup_players: dict[str, str] | None = None,
     ) -> None:
         """Update configurable controller options."""
         if media_players is not None:
@@ -210,9 +245,17 @@ class VolumeController:
             self._restore_volumes_on_stop = restore_volumes_on_stop
         if unmapped_room_behavior is not None:
             self._unmapped_room_behavior = unmapped_room_behavior
+        if floor_media_players is not None:
+            self._floor_media_players = {
+                str(fid): list(eids) for fid, eids in floor_media_players.items() if eids
+            }
+        if area_backup_players is not None:
+            self._area_backup_players = {
+                str(aid): str(eid) for aid, eid in area_backup_players.items() if eid
+            }
 
     # ------------------------------------------------------------------
-    # Area & registry resolution
+    # Area, floor & registry resolution
     # ------------------------------------------------------------------
 
     def resolve_player_area(self, entity_id: str) -> str | None:
@@ -239,29 +282,137 @@ class VolumeController:
                 mapping.setdefault(area_id, []).append(entity_id)
         return mapping
 
-    def get_players_in_area(self, area_id: str | None) -> list[str]:
-        """Return configured media_players assigned to area_id."""
+    def resolve_area_floor(self, area_id: str | None) -> tuple[str | None, str | None]:
+        """Resolve an area_id to its (floor_id, floor_name)."""
         if area_id is None:
-            return []
-        return [
-            entity_id
-            for entity_id in self._media_players
-            if self.resolve_player_area(entity_id) == area_id
-        ]
+            return (None, None)
+        area = ar.async_get(self._hass).async_get_area(area_id)
+        if area is None or area.floor_id is None:
+            return (None, None)
+        floor = fr.async_get(self._hass).async_get_floor(area.floor_id)
+        if floor is None:
+            return (area.floor_id, None)
+        return (area.floor_id, floor.name)
+
+    def resolve_target_players_with_roles(self, area_id: str | None) -> dict[str, str]:
+        """Return target entity_id -> role mapping for area_id."""
+        if area_id is None:
+            return {}
+        roles: dict[str, str] = {}
+        for entity_id in self._media_players:
+            if self.resolve_player_area(entity_id) == area_id:
+                roles[entity_id] = ROLE_AREA
+
+        if not roles:
+            backup = self._area_backup_players.get(area_id)
+            if backup and backup in self._media_players:
+                roles[backup] = ROLE_BACKUP
+
+        floor_id, _ = self.resolve_area_floor(area_id)
+        if floor_id:
+            for entity_id in self._floor_media_players.get(floor_id, []):
+                if entity_id not in roles:
+                    roles[entity_id] = ROLE_FLOOR
+
+        return roles
+
+    def get_players_in_area(self, area_id: str | None) -> list[str]:
+        """Return target media_players (area, backup, and floor) for area_id."""
+        return list(self.resolve_target_players_with_roles(area_id).keys())
 
     def get_missing_and_unassigned_players(self) -> tuple[list[str], list[str]]:
         """Return (missing_entity_ids, unassigned_area_entity_ids) for Repair checks."""
         ent_reg = er.async_get(self._hass)
+        standard_players = set(self._media_players)
         missing: list[str] = []
         unassigned: list[str] = []
-        for entity_id in self._media_players:
+        for entity_id in self.all_managed_players:
             reg_entry = ent_reg.async_get(entity_id)
             state = self._hass.states.get(entity_id)
             if reg_entry is None and state is None:
                 missing.append(entity_id)
-            elif self.resolve_player_area(entity_id) is None:
+            elif entity_id in standard_players and self.resolve_player_area(entity_id) is None:
                 unassigned.append(entity_id)
         return missing, unassigned
+
+    def compute_room_allocations(
+        self,
+        area_id: str | None,
+        *,
+        is_away: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Compute live or projected speaker volume allocations for all managed players."""
+        if is_away:
+            roles: dict[str, str] = {}
+        else:
+            roles = self.resolve_target_players_with_roles(area_id)
+
+        if (
+            not is_away
+            and not roles
+            and self._unmapped_room_behavior == UNMAPPED_KEEP_LAST
+            and self._is_active
+            and self._active_players
+        ):
+            last_roles = self.resolve_target_players_with_roles(self._current_area_id)
+            roles = {
+                entity_id: last_roles.get(entity_id, ROLE_AREA)
+                for entity_id in self._active_players
+            }
+
+        target_vol = (
+            self._remembered_volumes.get(area_id, self._current_volume)
+            if area_id
+            else self._current_volume
+        )
+
+        area_reg = ar.async_get(self._hass)
+        floor_reg = fr.async_get(self._hass)
+        allocations: list[dict[str, Any]] = []
+
+        for entity_id in self.all_managed_players:
+            state = self._hass.states.get(entity_id)
+            friendly_name = (state.attributes.get("friendly_name") if state else None) or entity_id
+            available = self.is_player_available(entity_id)
+            p_area_id = self.resolve_player_area(entity_id)
+            p_area = area_reg.async_get_area(p_area_id) if p_area_id else None
+            p_floor_ids = [
+                fid for fid, eids in self._floor_media_players.items() if entity_id in eids
+            ]
+            p_floor_names = [
+                floor.name
+                for fid in p_floor_ids
+                if (floor := floor_reg.async_get_floor(fid)) is not None
+            ]
+            role = roles.get(entity_id, ROLE_INACTIVE)
+            will_play = available and role != ROLE_INACTIVE
+            is_active = self._is_active and entity_id in self._active_players
+            alloc_target_vol = round(float(target_vol), 3) if will_play else 0.0
+            live_vol = state.attributes.get(ATTR_MEDIA_VOLUME_LEVEL) if state else None
+            current_vol = (
+                round(float(live_vol), 3)
+                if isinstance(live_vol, (int, float)) and not isinstance(live_vol, bool)
+                else None
+            )
+
+            allocations.append(
+                {
+                    "entity_id": entity_id,
+                    "name": friendly_name,
+                    "area_id": p_area_id,
+                    "area_name": p_area.name if p_area else None,
+                    "floor_ids": p_floor_ids,
+                    "floor_names": p_floor_names,
+                    "role": role,
+                    "will_play": will_play,
+                    "target_volume": alloc_target_vol,
+                    "current_volume": current_vol,
+                    "available": available,
+                    "is_active": is_active,
+                }
+            )
+
+        return allocations
 
     def is_player_available(self, entity_id: str) -> bool:
         """Return True if entity_id exists and is not unavailable/unknown."""
@@ -321,7 +472,7 @@ class VolumeController:
 
         available = [
             entity_id
-            for entity_id in self._media_players
+            for entity_id in self.all_managed_players
             if self.is_player_available(entity_id)
             and not self._ownership.is_owned_by_other(self._entry_id, entity_id)
         ]
@@ -337,10 +488,11 @@ class VolumeController:
             self._snapshots[entity_id] = self._capture_snapshot(entity_id)
         await self._async_save_snapshots()
 
+        claimed_set = set(claimed)
         active = [
             entity_id
-            for entity_id in claimed
-            if active_area_id is not None and self.resolve_player_area(entity_id) == active_area_id
+            for entity_id in self.get_players_in_area(active_area_id)
+            if entity_id in claimed_set
         ]
         leader = active[0] if active else claimed[0]
 
@@ -427,7 +579,9 @@ class VolumeController:
         )
 
         prev_active = list(self._active_players)
+        prev_volume = self._current_volume
         entering = [entity_id for entity_id in target_players if entity_id not in prev_active]
+        continuing = [entity_id for entity_id in target_players if entity_id in prev_active]
         leaving = self._collect_leaving_players(target_players=target_players)
 
         self._active_players = target_players
@@ -440,6 +594,15 @@ class VolumeController:
                 leaving=leaving,
                 target_volume=target_volume,
             )
+
+        if continuing and abs(target_volume - prev_volume) > 1e-6:
+            tasks = [
+                self._async_set_volume(entity_id, target_volume)
+                for entity_id in continuing
+                if self.is_player_available(entity_id)
+            ]
+            if tasks:
+                await asyncio.gather(*tasks)
 
         return list(self._active_players)
 
@@ -494,7 +657,7 @@ class VolumeController:
 
     async def async_handle_member_available(self, entity_id: str) -> None:
         """Re-join a configured member that became available mid-session."""
-        if not self._is_active or entity_id not in self._media_players:
+        if not self._is_active or entity_id not in self.all_managed_players:
             return
         if not self.is_player_available(entity_id):
             return
@@ -519,8 +682,8 @@ class VolumeController:
             if entity_id not in self._grouped_players:
                 self._grouped_players.append(entity_id)
 
-        player_area = self.resolve_player_area(entity_id)
-        if self._current_area_id is not None and player_area == self._current_area_id:
+        target_players = self.get_players_in_area(self._current_area_id)
+        if self._current_area_id is not None and entity_id in target_players:
             if entity_id not in self._active_players:
                 self._active_players.append(entity_id)
             if self._is_player_muted(entity_id):
@@ -537,7 +700,7 @@ class VolumeController:
         old_leader = self._leader_player
         remaining = [
             entity_id
-            for entity_id in self._media_players
+            for entity_id in self.all_managed_players
             if entity_id != old_leader
             and self.is_player_available(entity_id)
             and not self._ownership.is_owned_by_other(self._entry_id, entity_id)
@@ -546,11 +709,11 @@ class VolumeController:
             await self.async_end_session(stop_leader=False)
             return None
 
+        current_targets = set(self.get_players_in_area(self._current_area_id))
         in_current_area = [
             entity_id
             for entity_id in remaining
-            if self._current_area_id is not None
-            and self.resolve_player_area(entity_id) == self._current_area_id
+            if self._current_area_id is not None and entity_id in current_targets
         ]
         new_leader = in_current_area[0] if in_current_area else remaining[0]
         self._ownership.claim(self._entry_id, remaining)
@@ -736,7 +899,7 @@ class VolumeController:
         current_set = set(current_members)
         missing = [
             entity_id
-            for entity_id in self._media_players
+            for entity_id in self.all_managed_players
             if entity_id != leader
             and entity_id not in current_set
             and self.is_player_available(entity_id)

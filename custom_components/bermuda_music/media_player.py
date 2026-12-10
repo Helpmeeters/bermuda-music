@@ -72,8 +72,11 @@ from .const import (
     ATTR_AWAY,
     ATTR_CURRENT_AREA_ID,
     ATTR_CURRENT_AREA_NAME,
+    ATTR_CURRENT_FLOOR_ID,
+    ATTR_CURRENT_FLOOR_NAME,
     ATTR_GROUPED_PLAYERS,
     ATTR_LEADER_PLAYER,
+    ATTR_ROOM_ALLOCATIONS,
     CONF_NAME,
     DATA_COORDINATORS,
     DEFAULT_NAME,
@@ -163,10 +166,10 @@ class BermudaMusicMediaPlayer(MediaPlayerEntity, RestoreEntity):
         return self.hass.states.get(vc.leader_player)
 
     def _preview_state(self) -> State | None:
-        """Return leader state when active, or first available configured player when idle."""
+        """Return leader state when active, or first available managed player when idle."""
         if (leader_state := self._leader_state()) is not None:
             return leader_state
-        for entity_id in self._coordinator.media_players:
+        for entity_id in self._coordinator.volume_controller.all_managed_players:
             state = self.hass.states.get(entity_id)
             if state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                 return state
@@ -353,7 +356,7 @@ class BermudaMusicMediaPlayer(MediaPlayerEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return Bermuda Music session, room, and remembered volume attributes."""
+        """Return Bermuda Music session, room, floor, allocations, and remembered volumes."""
         vc = self._coordinator.volume_controller
         room_state = self._coordinator.room_state
 
@@ -366,13 +369,22 @@ class BermudaMusicMediaPlayer(MediaPlayerEntity, RestoreEntity):
             current_area_id = room_state.area_id
             current_area_name = room_state.area_name
 
+        current_floor_id, current_floor_name = vc.resolve_area_floor(current_area_id)
+        room_allocations = vc.compute_room_allocations(
+            current_area_id,
+            is_away=room_state.is_away,
+        )
+
         return {
             ATTR_CURRENT_AREA_ID: current_area_id,
             ATTR_CURRENT_AREA_NAME: current_area_name,
+            ATTR_CURRENT_FLOOR_ID: current_floor_id,
+            ATTR_CURRENT_FLOOR_NAME: current_floor_name,
             ATTR_ACTIVE_PLAYERS: vc.active_players,
             ATTR_LEADER_PLAYER: vc.leader_player,
             ATTR_GROUPED_PLAYERS: vc.grouped_players,
             ATTR_AWAY: room_state.is_away,
+            ATTR_ROOM_ALLOCATIONS: room_allocations,
             "remembered_volumes": vc.remembered_volumes,
         }
 
@@ -517,7 +529,7 @@ class BermudaMusicMediaPlayer(MediaPlayerEntity, RestoreEntity):
         vc = self._coordinator.volume_controller
         target_id = vc.leader_player if vc.is_active else None
         if target_id is None:
-            for entity_id in self._coordinator.media_players:
+            for entity_id in vc.all_managed_players:
                 if vc.is_player_available(entity_id):
                     target_id = entity_id
                     break

@@ -33,6 +33,7 @@ from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
     entity_registry as er,
+    floor_registry as fr,
 )
 
 GROUPABLE_FEATURES = (
@@ -85,9 +86,17 @@ class MediaPlayerCalls:
     play_media: list[ServiceCall] = field(default_factory=list)
 
 
-def create_area(hass: HomeAssistant, name: str) -> ar.AreaEntry:
-    """Create and return a Home Assistant Area."""
-    return ar.async_get(hass).async_create(name)
+def create_area(hass: HomeAssistant, name: str, *, floor_id: str | None = None) -> ar.AreaEntry:
+    """Create and return a Home Assistant Area, optionally assigned to a Floor."""
+    area = ar.async_get(hass).async_create(name)
+    if floor_id is not None:
+        area = ar.async_get(hass).async_update(area.id, floor_id=floor_id)
+    return area
+
+
+def create_floor(hass: HomeAssistant, name: str, *, level: int | None = None) -> fr.FloorEntry:
+    """Create and return a Home Assistant Floor."""
+    return fr.async_get(hass).async_create(name, level=level)
 
 
 def create_device(

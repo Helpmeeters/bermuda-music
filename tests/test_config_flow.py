@@ -12,9 +12,11 @@ from custom_components.bermuda_music.const import (
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
     BERMUDA_DOMAIN,
+    CONF_AREA_BACKUP_PLAYERS,
     CONF_AWAY_BEHAVIOR,
     CONF_AWAY_TIMEOUT_SECONDS,
     CONF_DWELL_SECONDS,
+    CONF_FLOOR_MEDIA_PLAYERS,
     CONF_LOCATION_SENSOR,
     CONF_MEDIA_PLAYERS,
     CONF_NAME,
@@ -38,7 +40,7 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
-from .conftest import GROUPABLE_FEATURES, create_area, setup_mock_media_player
+from .conftest import GROUPABLE_FEATURES, create_area, create_floor, setup_mock_media_player
 
 NON_GROUPABLE_FEATURES = int(GROUPABLE_FEATURES & ~MediaPlayerEntityFeature.GROUPING)
 
@@ -337,9 +339,17 @@ async def test_options_flow_defaults_save_and_validation(
     )
     entry.add_to_hass(hass)
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["step_id"] == "init"
+    assert menu["menu_options"] == ["general", "floor_players", "area_backups"]
+
+    result = await hass.config_entries.options.async_configure(
+        menu["flow_id"],
+        {"next_step_id": "general"},
+    )
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "general"
 
     # Verify schema defaults match effective data + defaults
     schema_defaults = {
@@ -421,8 +431,12 @@ async def test_options_flow_defaults_save_and_validation(
     assert isinstance(result_ok["data"][CONF_AWAY_TIMEOUT_SECONDS], int)
     assert isinstance(result_ok["data"][CONF_VOLUME_RAMP_MS], int)
 
-    # Re-opening options flow reflects previously saved options
-    result_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    # Re-opening options flow -> general reflects previously saved options
+    menu_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    result_reopen = await hass.config_entries.options.async_configure(
+        menu_reopen["flow_id"],
+        {"next_step_id": "general"},
+    )
     assert result_reopen["type"] is FlowResultType.FORM
     reopen_defaults = {
         key.schema: key.default() if callable(key.default) else key.description
@@ -462,7 +476,11 @@ async def test_options_flow_without_person_and_clearing_person(
     entry.add_to_hass(hass)
 
     # Clear person_entity by omitting it
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        menu["flow_id"],
+        {"next_step_id": "general"},
+    )
     result_cleared = await hass.config_entries.options.async_configure(
         result["flow_id"],
         user_input={
@@ -480,9 +498,184 @@ async def test_options_flow_without_person_and_clearing_person(
     assert result_cleared["data"][CONF_PERSON_ENTITY] is None
 
     # Re-open with cleared person_entity -> suggested_value is None
-    result_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    menu_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    result_reopen = await hass.config_entries.options.async_configure(
+        menu_reopen["flow_id"],
+        {"next_step_id": "general"},
+    )
     assert result_reopen["type"] is FlowResultType.FORM
     person_key = next(
         k for k in result_reopen["data_schema"].schema if k.schema == CONF_PERSON_ENTITY
     )
     assert person_key.description == {"suggested_value": None}
+
+
+async def test_options_flow_floor_players_and_area_backups_preserve_options(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """Options menu floor_players and area_backups save, filter, and preserve options."""
+    floor_up = create_floor(hass, "Upstairs", level=2)
+    floor_down = create_floor(hass, "Downstairs", level=1)
+
+    man_cave = create_area(hass, "Man Cave", floor_id=floor_down.floor_id)
+    kitchen = create_area(hass, "Kitchen", floor_id=floor_down.floor_id)
+    hallway = create_area(hass, "Hallway", floor_id=floor_up.floor_id)
+
+    p_cave = setup_mock_media_player(
+        hass, "manlydoot", name="Man Cave Speaker", area_id=man_cave.id
+    )
+    p_kitchen = setup_mock_media_player(
+        hass, "yummydoot", name="Kitchen Speaker", area_id=kitchen.id
+    )
+    p_floor_down = setup_mock_media_player(hass, "downstairs_sub", name="Downstairs Sub")
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew Music",
+        data={
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [p_cave, p_kitchen],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+        options={
+            CONF_DWELL_SECONDS: 5,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    # 1. Configure floor_players
+    menu1 = await hass.config_entries.options.async_init(entry.entry_id)
+    floor_form = await hass.config_entries.options.async_configure(
+        menu1["flow_id"],
+        {"next_step_id": "floor_players"},
+    )
+    assert floor_form["type"] is FlowResultType.FORM
+    assert floor_form["step_id"] == "floor_players"
+    floor_keys = [k.schema for k in floor_form["data_schema"].schema]
+    assert floor_keys == [floor_down.floor_id, floor_up.floor_id]  # sorted by name
+
+    floor_saved = await hass.config_entries.options.async_configure(
+        floor_form["flow_id"],
+        user_input={
+            floor_down.floor_id: [p_floor_down],
+            floor_up.floor_id: [],
+        },
+    )
+    assert floor_saved["type"] is FlowResultType.CREATE_ENTRY
+    assert floor_saved["data"] == {
+        CONF_DWELL_SECONDS: 5,
+        CONF_FLOOR_MEDIA_PLAYERS: {floor_down.floor_id: [p_floor_down]},
+    }
+
+    # 2. Configure area_backups -> only Hallway (unmapped area) appears, with p_cave/p_kitchen
+    menu2 = await hass.config_entries.options.async_init(entry.entry_id)
+    backup_form = await hass.config_entries.options.async_configure(
+        menu2["flow_id"],
+        {"next_step_id": "area_backups"},
+    )
+    assert backup_form["type"] is FlowResultType.FORM
+    assert backup_form["step_id"] == "area_backups"
+    backup_keys = [k.schema for k in backup_form["data_schema"].schema]
+    assert backup_keys == [hallway.id]
+    assert man_cave.id not in backup_keys
+    assert kitchen.id not in backup_keys
+
+    backup_selector = backup_form["data_schema"].schema[
+        next(k for k in backup_form["data_schema"].schema)
+    ]
+    assert backup_selector.config["options"] == [
+        {"value": p_cave, "label": "Man Cave Speaker"},
+        {"value": p_kitchen, "label": "Kitchen Speaker"},
+    ]
+
+    backup_saved = await hass.config_entries.options.async_configure(
+        backup_form["flow_id"],
+        user_input={hallway.id: p_kitchen},
+    )
+    assert backup_saved["type"] is FlowResultType.CREATE_ENTRY
+    assert backup_saved["data"] == {
+        CONF_DWELL_SECONDS: 5,
+        CONF_FLOOR_MEDIA_PLAYERS: {floor_down.floor_id: [p_floor_down]},
+        CONF_AREA_BACKUP_PLAYERS: {hallway.id: p_kitchen},
+    }
+
+    # 3. Updating general options preserves floor_media_players and prunes removed backup players
+    menu3 = await hass.config_entries.options.async_init(entry.entry_id)
+    general_form = await hass.config_entries.options.async_configure(
+        menu3["flow_id"],
+        {"next_step_id": "general"},
+    )
+    general_saved = await hass.config_entries.options.async_configure(
+        general_form["flow_id"],
+        user_input={
+            CONF_MEDIA_PLAYERS: [p_cave],  # removed p_kitchen!
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_DWELL_SECONDS: 6,
+            CONF_UNMAPPED_ROOM_BEHAVIOR: UNMAPPED_KEEP_LAST,
+            CONF_AWAY_BEHAVIOR: AWAY_PAUSE_AFTER_TIMEOUT,
+            CONF_AWAY_TIMEOUT_SECONDS: 300,
+            CONF_VOLUME_RAMP_MS: 500,
+            CONF_RESTORE_VOLUMES_ON_STOP: True,
+        },
+    )
+    assert general_saved["type"] is FlowResultType.CREATE_ENTRY
+    assert general_saved["data"][CONF_FLOOR_MEDIA_PLAYERS] == {floor_down.floor_id: [p_floor_down]}
+    assert CONF_AREA_BACKUP_PLAYERS not in general_saved["data"]
+
+    # 4. Clearing floor_players removes CONF_FLOOR_MEDIA_PLAYERS cleanly
+    menu4 = await hass.config_entries.options.async_init(entry.entry_id)
+    floor_form2 = await hass.config_entries.options.async_configure(
+        menu4["flow_id"],
+        {"next_step_id": "floor_players"},
+    )
+    floor_cleared = await hass.config_entries.options.async_configure(
+        floor_form2["flow_id"],
+        user_input={},
+    )
+    assert floor_cleared["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_FLOOR_MEDIA_PLAYERS not in floor_cleared["data"]
+
+
+async def test_options_flow_empty_floors_and_no_unmapped_areas(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """floor_players and area_backups render cleanly when empty."""
+    man_cave = create_area(hass, "Man Cave")
+    p_cave = setup_mock_media_player(hass, "manlydoot", area_id=man_cave.id)
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew Music",
+        data={
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [p_cave],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    menu1 = await hass.config_entries.options.async_init(entry.entry_id)
+    floor_form = await hass.config_entries.options.async_configure(
+        menu1["flow_id"],
+        {"next_step_id": "floor_players"},
+    )
+    assert floor_form["type"] is FlowResultType.FORM
+    assert floor_form["data_schema"].schema == {}
+    floor_done = await hass.config_entries.options.async_configure(floor_form["flow_id"], {})
+    assert floor_done["type"] is FlowResultType.CREATE_ENTRY
+
+    menu2 = await hass.config_entries.options.async_init(entry.entry_id)
+    backup_form = await hass.config_entries.options.async_configure(
+        menu2["flow_id"],
+        {"next_step_id": "area_backups"},
+    )
+    assert backup_form["type"] is FlowResultType.FORM
+    assert backup_form["data_schema"].schema == {}
+    backup_done = await hass.config_entries.options.async_configure(backup_form["flow_id"], {})
+    assert backup_done["type"] is FlowResultType.CREATE_ENTRY

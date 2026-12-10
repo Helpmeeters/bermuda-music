@@ -32,6 +32,15 @@
     "step": {
       "init": {
         "title": "Bermuda Music Options",
+        "description": "Choose what you would like to configure.",
+        "menu_options": {
+          "general": "General & Room Tracking",
+          "floor_players": "Floor Media Players",
+          "area_backups": "Area Backup Players"
+        }
+      },
+      "general": {
+        "title": "General & Room Tracking",
         "description": "Adjust speakers, room tracking, dwell time, and volume transition behavior.",
         "data": {
           "media_players": "Room media players",
@@ -55,11 +64,24 @@
           "volume_ramp_ms": "Duration of the stepped volume fade during room transitions (0 for instant).",
           "restore_volumes_on_stop": "Restore each speaker's pre-session volume and mute state when playback stops or the virtual player turns off."
         }
+      },
+      "floor_players": {
+        "title": "Floor Media Players",
+        "description": "Select media players for each Home Assistant Floor. Whenever you are in any area on a floor, those floor media players remain active.",
+        "data": {},
+        "data_description": {}
+      },
+      "area_backups": {
+        "title": "Area Backup Players",
+        "description": "For Home Assistant Areas without their own room speaker, optionally choose one of your configured room media players to play when you are in that area.",
+        "data": {},
+        "data_description": {}
       }
     },
     "error": {
       "no_players_selected": "Select at least one media player.",
-      "player_missing_area": "One or more selected media players are not assigned to a Home Assistant Area."
+      "player_missing_area": "One or more selected media players are not assigned to a Home Assistant Area.",
+      "invalid_sensor": "The selected room location sensor could not be found."
     }
   },
   "selector": {

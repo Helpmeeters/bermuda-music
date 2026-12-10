@@ -23,6 +23,8 @@ Traditional follow-me automations transfer or restart playback on a new speaker 
 - **Zero-Cutout Grouped Audio** — Keeps groupable speakers (Music Assistant, Sonos, AirPlay, Squeezebox, Linkplay, etc.) synchronized and routes audio purely through volume, eliminating queue-transfer gaps.
 - **Flexible Room Sensor Support** — Point an instance at any native Bermuda area sensor (`sensor.*_area`) or a multi-device room-fusion helper — such as the companion [**Helpmeet: Bermuda Fusion**](https://github.com/Helpmeeters/bermuda-fusion) integration or a custom template helper — plus an optional `person` entity for Away detection.
 - **Per-Room Volume Memory** — Adjust volume on the virtual player (or directly on the active room's speaker) and Bermuda Music remembers that level for that room when you leave and return.
+- **Floor Media Players & Area Backup Players** — Keep whole-floor speakers active whenever you are on a given floor, and assign backup speakers for areas that do not have their own dedicated speaker.
+- **Bundled Bermuda Music Card** — Automatically registers `custom:bermuda-music-card`, wrapping the native Home Assistant media player with live `room_allocations` so you can see exactly which speakers will play even before hitting Play.
 - **Smart Unmapped Room & Away Handling** — Walk through a hallway without a speaker and keep audio steady, or silence/pause playback automatically when you leave home.
 - **Full Media Player Proxy** — Play, pause, stop, seek, next/previous track, shuffle, repeat, browse media, artwork, and now-playing metadata all work through the virtual `media_player` entity.
 
@@ -68,17 +70,40 @@ Traditional follow-me automations transfer or restart playback on a new speaker 
 
 To create additional virtual players, click **Add Hub** / **Add Entry** on the **Helpmeet: Bermuda Music** integration page.
 
+### Options (v0.2.0+)
+
+Open **Configure** on any Bermuda Music entry to access:
+
+- **General & Room Tracking** — Adjust speakers, location sensor, person entity, dwell time, unmapped room behavior, Away behavior, volume ramp, and stop volume restoration.
+- **Floor Media Players** (**Options → Floor Media Players**) — Assign one or more media players to any Home Assistant Floor. Whenever your resolved room belongs to that floor, those floor speakers stay active alongside any room or backup speakers.
+- **Area Backup Players** (**Options → Area Backup Players**) — For Home Assistant Areas without a dedicated speaker of their own, choose one of your configured room media players as a backup speaker when you are in that area.
+
+### Bermuda Music Dashboard Card
+
+Bermuda Music automatically registers the custom Lovelace card `type: custom:bermuda-music-card` (served at `/bermuda_music/bermuda-music-card.js`) with no separate frontend installation required.
+
+It wraps the native Home Assistant `media-control` card and adds a live room-allocation panel driven by the player's `room_allocations` attribute—showing your current room/floor and every speaker's target volume even while idle, so you can see where audio will play before hitting **Play**.
+
+Example YAML:
+
+```yaml
+type: custom:bermuda-music-card
+entity: media_player.drew_s_bermuda_music
+show_inactive: true
+```
+
+Or pick **Bermuda Music Card** directly from the Home Assistant dashboard card picker.
+
 ### Entities Created
 
 Each configured instance creates a device with:
 
-- `media_player.<name>` — The virtual follow-me media player.
+- `media_player.<name>` — The virtual follow-me media player (exposing `room_allocations`, `current_area_id`, `current_area_name`, `current_floor_id`, `current_floor_name`, `active_players`, `leader_player`, `grouped_players`, and `away` attributes).
 - `sensor.<name>_current_room` — Diagnostic sensor reporting the resolved room (with source sensor and active speaker details in its attributes).
 
 ## Roadmap
 
 - **Distance-Weighted Crossfading** — Continuously fade volume between adjacent rooms as you walk from one speaker to the next using Bermuda's per-scanner distance readings.
-- **Fallback / Floor-Level Speakers** — Optional fallback speaker for rooms without a dedicated player (e.g., whole-floor or hallway audio).
 - **Assist Voice Helpers** — Built-in intent/service helpers for "follow me" and "stop following me" voice commands.
 
 ## Contributing

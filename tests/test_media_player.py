@@ -15,14 +15,19 @@ from custom_components.bermuda_music.const import (
     ATTR_ACTIVE_PLAYERS,
     ATTR_AWAY,
     ATTR_CURRENT_AREA_ID,
+    ATTR_CURRENT_FLOOR_ID,
+    ATTR_CURRENT_FLOOR_NAME,
     ATTR_GROUPED_PLAYERS,
     ATTR_LEADER_PLAYER,
+    ATTR_ROOM_ALLOCATIONS,
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
     AWAY_SILENCE_ALL,
+    CONF_AREA_BACKUP_PLAYERS,
     CONF_AWAY_BEHAVIOR,
     CONF_AWAY_TIMEOUT_SECONDS,
     CONF_DWELL_SECONDS,
+    CONF_FLOOR_MEDIA_PLAYERS,
     CONF_LOCATION_SENSOR,
     CONF_MEDIA_PLAYERS,
     CONF_NAME,
@@ -30,6 +35,10 @@ from custom_components.bermuda_music.const import (
     CONF_RESTORE_VOLUMES_ON_STOP,
     CONF_VOLUME_RAMP_MS,
     DOMAIN,
+    ROLE_AREA,
+    ROLE_BACKUP,
+    ROLE_FLOOR,
+    ROLE_INACTIVE,
 )
 from homeassistant.components.media_player import (
     ATTR_MEDIA_ENQUEUE,
@@ -56,6 +65,7 @@ from .conftest import (
     GROUPABLE_FEATURES,
     RecordedSpeakerCalls,
     create_area,
+    create_floor,
     setup_recording_speakers,
 )
 
@@ -736,3 +746,124 @@ async def test_leader_failover_and_member_reconnect_via_coordinator(
     assert state.attributes[ATTR_LEADER_PLAYER] == players["kitchen"]
     assert players["bedroom"] in state.attributes[ATTR_GROUPED_PLAYERS]
     assert players["office"] not in state.attributes[ATTR_ACTIVE_PLAYERS]
+
+
+async def test_room_allocations_floor_players_and_backup_e2e(
+    hass: HomeAssistant,
+) -> None:
+    """media_player and sensor expose live room_allocations and floor metadata idle & playing."""
+    floor_main = create_floor(hass, "Main Floor", level=1)
+    area_cave = create_area(hass, "Man Cave", floor_id=floor_main.floor_id)
+    create_area(hass, "Main Hall", floor_id=floor_main.floor_id)
+    area_patio = create_area(hass, "Patio")  # no floor, has backup speaker
+
+    calls, players = await setup_recording_speakers(
+        hass,
+        [
+            {
+                "key": "cave",
+                "object_id": "manlydoot",
+                "name": "Man Cave Speaker",
+                "area_id": area_cave.id,
+                "volume_level": 0.40,
+            },
+            {
+                "key": "floor_sub",
+                "object_id": "main_floor_audio",
+                "name": "Main Floor Audio",
+                "volume_level": 0.25,
+            },
+        ],
+    )
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+    hass.states.async_set("person.drew", "home")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew's Bermuda Music",
+        data={
+            CONF_NAME: "Drew's Bermuda Music",
+            CONF_MEDIA_PLAYERS: [players["cave"]],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_PERSON_ENTITY: "person.drew",
+        },
+        options={
+            CONF_DWELL_SECONDS: 0,
+            CONF_VOLUME_RAMP_MS: 0,
+            CONF_AWAY_BEHAVIOR: AWAY_SILENCE_ALL,
+            CONF_FLOOR_MEDIA_PLAYERS: {floor_main.floor_id: [players["floor_sub"]]},
+            CONF_AREA_BACKUP_PLAYERS: {area_patio.id: players["cave"]},
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    ent_reg = er.async_get(hass)
+    mp_id = ent_reg.async_get_entity_id("media_player", DOMAIN, f"{entry.entry_id}_media_player")
+    sensor_id = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_current_room")
+    assert mp_id is not None and sensor_id is not None
+
+    # 1. When IDLE (OFF), room_allocations shows projected will_play & target_volume + floor info
+    idle_mp = hass.states.get(mp_id)
+    assert idle_mp.state == MediaPlayerState.OFF
+    assert idle_mp.attributes[ATTR_CURRENT_FLOOR_ID] == floor_main.floor_id
+    assert idle_mp.attributes[ATTR_CURRENT_FLOOR_NAME] == "Main Floor"
+    alloc_idle = {a["entity_id"]: a for a in idle_mp.attributes[ATTR_ROOM_ALLOCATIONS]}
+    assert alloc_idle[players["cave"]]["role"] == ROLE_AREA
+    assert alloc_idle[players["cave"]]["will_play"] is True
+    assert alloc_idle[players["cave"]]["is_active"] is False
+    assert alloc_idle[players["cave"]]["target_volume"] == 0.35
+    assert alloc_idle[players["floor_sub"]]["role"] == ROLE_FLOOR
+    assert alloc_idle[players["floor_sub"]]["will_play"] is True
+    assert alloc_idle[players["floor_sub"]]["is_active"] is False
+
+    idle_sensor = hass.states.get(sensor_id)
+    assert idle_sensor.attributes[ATTR_CURRENT_FLOOR_ID] == floor_main.floor_id
+    assert idle_sensor.attributes[ATTR_CURRENT_FLOOR_NAME] == "Main Floor"
+    assert len(idle_sensor.attributes[ATTR_ROOM_ALLOCATIONS]) == 2
+
+    # 2. When PLAYING, floor player and area player are both active & grouped
+    await hass.services.async_call(
+        MEDIA_PLAYER_DOMAIN, "turn_on", {"entity_id": mp_id}, blocking=True
+    )
+    await hass.async_block_till_done()
+    playing_mp = hass.states.get(mp_id)
+    alloc_playing = {a["entity_id"]: a for a in playing_mp.attributes[ATTR_ROOM_ALLOCATIONS]}
+    assert alloc_playing[players["cave"]]["is_active"] is True
+    assert alloc_playing[players["floor_sub"]]["is_active"] is True
+    assert _calls_for(calls.volume_set, players["floor_sub"])[-1].data["volume_level"] == 0.40
+
+    # 3. Walk to Main Hall (no direct speaker, on Main Floor) -> floor player stays active
+    hass.states.async_set("sensor.drew_current_area", "Main Hall")
+    await hass.async_block_till_done()
+    hall_mp = hass.states.get(mp_id)
+    alloc_hall = {a["entity_id"]: a for a in hall_mp.attributes[ATTR_ROOM_ALLOCATIONS]}
+    assert alloc_hall[players["cave"]]["role"] == ROLE_INACTIVE
+    assert alloc_hall[players["cave"]]["will_play"] is False
+    assert alloc_hall[players["cave"]]["is_active"] is False
+    assert alloc_hall[players["floor_sub"]]["role"] == ROLE_FLOOR
+    assert alloc_hall[players["floor_sub"]]["will_play"] is True
+    assert alloc_hall[players["floor_sub"]]["is_active"] is True
+
+    # 4. Walk to Patio (no floor, backup = cave) -> cave plays with role=backup
+    hass.states.async_set("sensor.drew_current_area", "Patio")
+    await hass.async_block_till_done()
+    patio_mp = hass.states.get(mp_id)
+    assert patio_mp.attributes[ATTR_CURRENT_FLOOR_ID] is None
+    assert patio_mp.attributes[ATTR_CURRENT_FLOOR_NAME] is None
+    alloc_patio = {a["entity_id"]: a for a in patio_mp.attributes[ATTR_ROOM_ALLOCATIONS]}
+    assert alloc_patio[players["cave"]]["role"] == ROLE_BACKUP
+    assert alloc_patio[players["cave"]]["will_play"] is True
+    assert alloc_patio[players["cave"]]["is_active"] is True
+    assert alloc_patio[players["floor_sub"]]["role"] == ROLE_INACTIVE
+    assert alloc_patio[players["floor_sub"]]["will_play"] is False
+
+    # 5. Away -> all allocations will_play=False, target_volume=0.0
+    hass.states.async_set("person.drew", "not_home")
+    await hass.async_block_till_done()
+    away_mp = hass.states.get(mp_id)
+    assert all(
+        a["will_play"] is False and a["target_volume"] == 0.0 and a["is_active"] is False
+        for a in away_mp.attributes[ATTR_ROOM_ALLOCATIONS]
+    )

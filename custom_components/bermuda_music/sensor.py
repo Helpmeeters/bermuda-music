@@ -16,8 +16,11 @@ from .const import (
     ATTR_AWAY,
     ATTR_CURRENT_AREA_ID,
     ATTR_CURRENT_AREA_NAME,
+    ATTR_CURRENT_FLOOR_ID,
+    ATTR_CURRENT_FLOOR_NAME,
     ATTR_GROUPED_PLAYERS,
     ATTR_LEADER_PLAYER,
+    ATTR_ROOM_ALLOCATIONS,
     CONF_NAME,
     DATA_COORDINATORS,
     DEFAULT_NAME,
@@ -82,13 +85,21 @@ class BermudaMusicRoomSensor(SensorEntity):
         """Return room resolution and active session diagnostic attributes."""
         room_state = self._coordinator.room_state
         vc = self._coordinator.volume_controller
+        floor_id, floor_name = vc.resolve_area_floor(room_state.area_id)
+        alloc_area_id = vc.current_area_id if vc.is_active else room_state.area_id
         return {
             ATTR_CURRENT_AREA_ID: room_state.area_id,
             ATTR_CURRENT_AREA_NAME: room_state.area_name,
+            ATTR_CURRENT_FLOOR_ID: floor_id,
+            ATTR_CURRENT_FLOOR_NAME: floor_name,
             ATTR_ACTIVE_PLAYERS: vc.active_players,
             ATTR_LEADER_PLAYER: vc.leader_player,
             ATTR_GROUPED_PLAYERS: vc.grouped_players,
             ATTR_AWAY: room_state.is_away,
+            ATTR_ROOM_ALLOCATIONS: vc.compute_room_allocations(
+                alloc_area_id,
+                is_away=room_state.is_away,
+            ),
             "source_entity": room_state.source_entity,
             "pending_area_id": room_state.pending_area_id,
         }

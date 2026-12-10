@@ -35,7 +35,7 @@ plus an optional `person.*` entity for Away detection.
 - **Name**: `Helpmeet: Bermuda Music`
 - **Config entries**: Multiple instances allowed (`single_config_entry: false`, `integration_type: "hub"` or `"service"` — each config entry creates one virtual `media_player` + companion diagnostic `sensor`).
 - **Bermuda dependency**:
-  - `manifest.json` declares `"after_dependencies": ["bermuda", "media_player"]`.
+  - `manifest.json` declares `"after_dependencies": ["bermuda", "frontend", "http", "media_player"]`.
   - `config_flow.py` verifies that Bermuda is installed/loaded (`"bermuda" in hass.config.components` or at least one `bermuda` config entry exists); if not, aborts with a clear `bermuda_not_installed` message directing the user to install Bermuda BLE Trilateration first. (Using `after_dependencies` + config-flow verification avoids hard-blocking HA startup if Bermuda takes a moment to initialize and keeps unit tests clean.)
 
 ### Configuration Model (Config Flow + Options Flow)
@@ -54,6 +54,8 @@ Each instance stores:
 | `away_timeout_seconds` | Optional (default `300`) | Seconds to wait before pausing playback when `away_behavior` is `pause_after_timeout`. |
 | `volume_ramp_ms` | Optional (default `500`) | Optional short stepped fade (in ms, `0` for instant) when bringing a room up from `0.0` or down to `0.0`. |
 | `restore_volumes_on_stop` | Optional (default `true`) | Restore each speaker's pre-session volume and mute state when playback stops or the virtual player turns off. |
+| `floor_media_players` | Optional (Options → Floor Media Players) | Map of `floor_id` → list of `media_player` entity IDs kept active whenever the resolved area is on that floor. |
+| `area_backup_players` | Optional (Options → Area Backup Players) | Map of `area_id` → fallback `media_player` entity ID for areas without their own dedicated speaker. |
 
 ### Room Resolution (`room_resolver.py`)
 
@@ -198,7 +200,12 @@ bermuda-music/
 - Confirm zero audio cutout when walking between Man Cave, Kitchen, Den, and Master Bedroom, plus clean volume restore on stop.
 - Tag and publish `v0.1.0` on GitHub for Marketplace / HACS installation.
 
-### Phase 6 — Future: Continuous Distance-Weighted Crossfading
+### Phase 6 — v0.2.0: Floor Speakers, Area Backups & Bundled Dashboard Card
+- Added **Floor Media Players** (`floor_media_players`) and **Area Backup Players** (`area_backup_players`) in the multi-step options flow (`Options → Floor Media Players`, `Options → Area Backup Players`).
+- Added live `room_allocations` and floor attributes (`current_floor_id`, `current_floor_name`) on the virtual `media_player`, computed even while idle so users can preview speaker routing before pressing Play.
+- Added `frontend.py` and `frontend/bermuda-music-card.js` (`custom:bermuda-music-card`), automatically registered at `/bermuda_music/bermuda-music-card.js` to wrap `media-control` with live speaker allocations.
+
+### Phase 7 — Future: Continuous Distance-Weighted Crossfading
 - Extend `room_resolver.py` to optionally subscribe to Bermuda's per-scanner distance sensors (`sensor.<device>_distance_to_<scanner>`), mapping each scanner's HA Area to the nearest configured room speaker(s).
 - Replace discrete room switching with a continuous spatial gain curve (e.g., inverse-distance / softmax weighting with a hysteresis deadband and rate limiter, max ~2–4 volume updates/sec per speaker so players aren't flooded).
 - Expose as an opt-in **Spatial Crossfade** mode in the options flow once discrete grouped-volume switching is rock-solid.

@@ -223,3 +223,6 @@ async def test_diagnostics_payload(
         p_office: area_office.id,
         p_kitchen: area_kitchen.id,
     }
+    assert diag["floor_media_players"] == {}
+    assert diag["area_backup_players"] == {}
+    assert len(diag["room_allocations"]) == 2

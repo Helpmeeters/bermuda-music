@@ -1,6 +1,6 @@
 [project]
 name = "bermuda-music"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-cutout follow-me virtual media players for Home Assistant powered by Bermuda BLE Trilateration."
 readme = "README.md"
 requires-python = ">=3.14"

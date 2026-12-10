@@ -9,16 +9,21 @@ __all__ = [
     "ATTR_AWAY",
     "ATTR_CURRENT_AREA_ID",
     "ATTR_CURRENT_AREA_NAME",
+    "ATTR_CURRENT_FLOOR_ID",
+    "ATTR_CURRENT_FLOOR_NAME",
     "ATTR_GROUPED_PLAYERS",
     "ATTR_LEADER_PLAYER",
+    "ATTR_ROOM_ALLOCATIONS",
     "AWAY_BEHAVIORS",
     "AWAY_PAUSE_AFTER_TIMEOUT",
     "AWAY_PAUSE_IMMEDIATELY",
     "AWAY_SILENCE_ALL",
     "BERMUDA_DOMAIN",
+    "CONF_AREA_BACKUP_PLAYERS",
     "CONF_AWAY_BEHAVIOR",
     "CONF_AWAY_TIMEOUT_SECONDS",
     "CONF_DWELL_SECONDS",
+    "CONF_FLOOR_MEDIA_PLAYERS",
     "CONF_LOCATION_SENSOR",
     "CONF_MEDIA_PLAYERS",
     "CONF_NAME",
@@ -45,6 +50,10 @@ __all__ = [
     "RAMP_STEP_INTERVAL_S",
     "REPAIR_PLAYER_MISSING",
     "REPAIR_PLAYER_NO_AREA",
+    "ROLE_AREA",
+    "ROLE_BACKUP",
+    "ROLE_FLOOR",
+    "ROLE_INACTIVE",
     "STORAGE_KEY_PREFIX",
     "STORAGE_VERSION",
     "UNMAPPED_KEEP_LAST",
@@ -68,6 +77,8 @@ CONF_AWAY_BEHAVIOR: Final = "away_behavior"
 CONF_AWAY_TIMEOUT_SECONDS: Final = "away_timeout_seconds"
 CONF_VOLUME_RAMP_MS: Final = "volume_ramp_ms"
 CONF_RESTORE_VOLUMES_ON_STOP: Final = "restore_volumes_on_stop"
+CONF_FLOOR_MEDIA_PLAYERS: Final = "floor_media_players"
+CONF_AREA_BACKUP_PLAYERS: Final = "area_backup_players"
 
 # Unmapped room behaviors
 UNMAPPED_KEEP_LAST: Final = "keep_last"
@@ -116,7 +127,16 @@ DATA_SHUTDOWN_REGISTERED: Final = "shutdown_registered"
 # State / diagnostic attributes
 ATTR_CURRENT_AREA_ID: Final = "current_area_id"
 ATTR_CURRENT_AREA_NAME: Final = "current_area_name"
+ATTR_CURRENT_FLOOR_ID: Final = "current_floor_id"
+ATTR_CURRENT_FLOOR_NAME: Final = "current_floor_name"
 ATTR_ACTIVE_PLAYERS: Final = "active_players"
 ATTR_LEADER_PLAYER: Final = "leader_player"
 ATTR_GROUPED_PLAYERS: Final = "grouped_players"
 ATTR_AWAY: Final = "away"
+ATTR_ROOM_ALLOCATIONS: Final = "room_allocations"
+
+# Speaker allocation roles
+ROLE_AREA: Final = "area"
+ROLE_FLOOR: Final = "floor"
+ROLE_BACKUP: Final = "backup"
+ROLE_INACTIVE: Final = "inactive"
