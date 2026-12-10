@@ -1,0 +1,488 @@
+"""Tests for the Helpmeet: Bermuda Music config and options flows."""
+
+from __future__ import annotations
+
+import logging
+from unittest.mock import patch
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.bermuda_music.const import (
+    AWAY_PAUSE_AFTER_TIMEOUT,
+    AWAY_PAUSE_IMMEDIATELY,
+    BERMUDA_DOMAIN,
+    CONF_AWAY_BEHAVIOR,
+    CONF_AWAY_TIMEOUT_SECONDS,
+    CONF_DWELL_SECONDS,
+    CONF_LOCATION_SENSOR,
+    CONF_MEDIA_PLAYERS,
+    CONF_NAME,
+    CONF_PERSON_ENTITY,
+    CONF_RESTORE_VOLUMES_ON_STOP,
+    CONF_UNMAPPED_ROOM_BEHAVIOR,
+    CONF_VOLUME_RAMP_MS,
+    DEFAULT_AWAY_BEHAVIOR,
+    DEFAULT_AWAY_TIMEOUT_SECONDS,
+    DEFAULT_DWELL_SECONDS,
+    DEFAULT_NAME,
+    DEFAULT_RESTORE_VOLUMES_ON_STOP,
+    DEFAULT_UNMAPPED_ROOM_BEHAVIOR,
+    DEFAULT_VOLUME_RAMP_MS,
+    DOMAIN,
+    UNMAPPED_KEEP_LAST,
+    UNMAPPED_SILENCE_ALL,
+)
+from homeassistant.components.media_player import MediaPlayerEntityFeature
+from homeassistant.config_entries import SOURCE_USER
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+
+from .conftest import GROUPABLE_FEATURES, create_area, setup_mock_media_player
+
+NON_GROUPABLE_FEATURES = int(GROUPABLE_FEATURES & ~MediaPlayerEntityFeature.GROUPING)
+
+
+@pytest.fixture
+def mock_setup_entry():
+    """Patch async_setup_entry while __init__.py is a placeholder."""
+    with patch(
+        "custom_components.bermuda_music.async_setup_entry",
+        create=True,
+        return_value=True,
+    ) as mock_setup:
+        yield mock_setup
+
+
+async def test_abort_when_bermuda_not_installed(hass: HomeAssistant) -> None:
+    """Flow aborts when Bermuda is neither loaded nor configured."""
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "bermuda_not_installed"
+
+
+async def test_succeeds_when_bermuda_in_components(
+    hass: HomeAssistant,
+    mock_setup_entry,
+) -> None:
+    """Flow proceeds when 'bermuda' is in hass.config.components without a config entry."""
+    hass.config.components.add(BERMUDA_DOMAIN)
+    area = create_area(hass, "Man Cave")
+    player = setup_mock_media_player(hass, "manlydoot", area_id=area.id)
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+
+    result2 = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: DEFAULT_NAME,
+            CONF_MEDIA_PLAYERS: [player],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+    )
+    assert result2["type"] is FlowResultType.CREATE_ENTRY
+    assert result2["title"] == DEFAULT_NAME
+    assert result2["data"] == {
+        CONF_NAME: DEFAULT_NAME,
+        CONF_MEDIA_PLAYERS: [player],
+        CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+    }
+    mock_setup_entry.assert_called_once()
+
+
+async def test_succeeds_when_bermuda_config_entry_exists(
+    hass: HomeAssistant,
+    mock_setup_entry,
+) -> None:
+    """Flow proceeds when a Bermuda config entry exists even if not yet in components."""
+    entry = MockConfigEntry(domain=BERMUDA_DOMAIN, title="Bermuda")
+    entry.add_to_hass(hass)
+
+    area = create_area(hass, "Office")
+    player = setup_mock_media_player(hass, "house_audio", area_id=area.id)
+    hass.states.async_set("sensor.room", "Office")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+
+    result2 = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: "Office Music",
+            CONF_MEDIA_PLAYERS: [player],
+            CONF_LOCATION_SENSOR: "sensor.room",
+        },
+    )
+    assert result2["type"] is FlowResultType.CREATE_ENTRY
+    assert result2["title"] == "Office Music"
+
+
+async def test_happy_path_with_entity_and_device_areas_and_person(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """Happy path creates entry with 2+ players (entity area + device area) and person."""
+    man_cave = create_area(hass, "Man Cave")
+    bedroom = create_area(hass, "Master Bedroom")
+
+    p1 = setup_mock_media_player(hass, "manlydoot", area_id=man_cave.id)
+    p2 = setup_mock_media_player(hass, "sleepydoot", device_area_id=bedroom.id)
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+    hass.states.async_set("person.drew", "home")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+
+    result2 = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: "Drew's Bermuda Music",
+            CONF_MEDIA_PLAYERS: [p1, p2],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_PERSON_ENTITY: "person.drew",
+        },
+    )
+    assert result2["type"] is FlowResultType.CREATE_ENTRY
+    assert result2["title"] == "Drew's Bermuda Music"
+    assert result2["data"] == {
+        CONF_NAME: "Drew's Bermuda Music",
+        CONF_MEDIA_PLAYERS: [p1, p2],
+        CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        CONF_PERSON_ENTITY: "person.drew",
+    }
+    mock_setup_entry.assert_called_once()
+
+
+async def test_error_player_missing_area(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """Selecting a player with no area on entity or device shows player_missing_area."""
+    man_cave = create_area(hass, "Man Cave")
+    p_with_area = setup_mock_media_player(hass, "manlydoot", area_id=man_cave.id)
+    p_no_area = setup_mock_media_player(hass, "orphan_speaker")
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result2 = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: DEFAULT_NAME,
+            CONF_MEDIA_PLAYERS: [p_with_area, p_no_area],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+    )
+    assert result2["type"] is FlowResultType.FORM
+    assert result2["errors"] == {CONF_MEDIA_PLAYERS: "player_missing_area"}
+    mock_setup_entry.assert_not_called()
+
+    # Fixing selection succeeds
+    result3 = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: DEFAULT_NAME,
+            CONF_MEDIA_PLAYERS: [p_with_area],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+    )
+    assert result3["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_error_no_players_selected(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """Submitting empty media_players list shows no_players_selected."""
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result2 = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: DEFAULT_NAME,
+            CONF_MEDIA_PLAYERS: [],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+    )
+    assert result2["type"] is FlowResultType.FORM
+    assert result2["errors"] == {CONF_MEDIA_PLAYERS: "no_players_selected"}
+    mock_setup_entry.assert_not_called()
+
+
+async def test_error_invalid_location_sensor(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+) -> None:
+    """Empty location_sensor triggers invalid_sensor error in validation."""
+    from custom_components.bermuda_music.config_flow import BermudaMusicConfigFlow
+
+    area = create_area(hass, "Kitchen")
+    player = setup_mock_media_player(hass, "yummydoot", area_id=area.id)
+
+    flow = BermudaMusicConfigFlow()
+    flow.hass = hass
+    result = await flow.async_step_user(
+        {
+            CONF_NAME: DEFAULT_NAME,
+            CONF_MEDIA_PLAYERS: [player],
+            CONF_LOCATION_SENSOR: "   ",
+        }
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_LOCATION_SENSOR: "invalid_sensor"}
+
+
+async def test_non_groupable_player_logs_warning_and_succeeds(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A player lacking GROUPING logs a warning without blocking entry creation."""
+    area = create_area(hass, "Den")
+    player = setup_mock_media_player(
+        hass,
+        "legacy_speaker",
+        area_id=area.id,
+        supported_features=NON_GROUPABLE_FEATURES,
+    )
+    hass.states.async_set("sensor.drew_current_area", "Den")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    with caplog.at_level(logging.WARNING):
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_NAME: DEFAULT_NAME,
+                CONF_MEDIA_PLAYERS: [player],
+                CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            },
+        )
+
+    assert result2["type"] is FlowResultType.CREATE_ENTRY
+    assert any(
+        "GROUPING" in record.message and player in record.message for record in caplog.records
+    )
+
+
+async def test_multiple_entries_allowed(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """Multiple config entries with distinct names are permitted."""
+    man_cave = create_area(hass, "Man Cave")
+    bedroom = create_area(hass, "Master Bedroom")
+    p1 = setup_mock_media_player(hass, "manlydoot", area_id=man_cave.id)
+    p2 = setup_mock_media_player(hass, "sleepydoot", area_id=bedroom.id)
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+    hass.states.async_set("sensor.partner_current_area", "Master Bedroom")
+
+    first = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    first_done = await hass.config_entries.flow.async_configure(
+        first["flow_id"],
+        {
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [p1],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+    )
+    assert first_done["type"] is FlowResultType.CREATE_ENTRY
+
+    second = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    second_done = await hass.config_entries.flow.async_configure(
+        second["flow_id"],
+        {
+            CONF_NAME: "Partner Music",
+            CONF_MEDIA_PLAYERS: [p2],
+            CONF_LOCATION_SENSOR: "sensor.partner_current_area",
+        },
+    )
+    assert second_done["type"] is FlowResultType.CREATE_ENTRY
+    assert second_done["title"] == "Partner Music"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 2
+
+
+async def test_options_flow_defaults_save_and_validation(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """Options flow loads defaults, validates player areas, and saves updated values."""
+    man_cave = create_area(hass, "Man Cave")
+    kitchen = create_area(hass, "Kitchen")
+    p1 = setup_mock_media_player(hass, "manlydoot", area_id=man_cave.id)
+    p2 = setup_mock_media_player(hass, "yummydoot", device_area_id=kitchen.id)
+    p_no_area = setup_mock_media_player(hass, "no_area_player")
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+    hass.states.async_set("sensor.drew_fusion_area", "Kitchen")
+    hass.states.async_set("person.drew", "home")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew Music",
+        data={
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [p1],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_PERSON_ENTITY: "person.drew",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+
+    # Verify schema defaults match effective data + defaults
+    schema_defaults = {
+        key.schema: key.default() if callable(key.default) else key.description
+        for key in result["data_schema"].schema
+    }
+    assert schema_defaults[CONF_MEDIA_PLAYERS] == [p1]
+    assert schema_defaults[CONF_LOCATION_SENSOR] == "sensor.drew_current_area"
+    assert schema_defaults[CONF_PERSON_ENTITY] == {"suggested_value": "person.drew"}
+    assert schema_defaults[CONF_DWELL_SECONDS] == DEFAULT_DWELL_SECONDS
+    assert schema_defaults[CONF_UNMAPPED_ROOM_BEHAVIOR] == DEFAULT_UNMAPPED_ROOM_BEHAVIOR
+    assert schema_defaults[CONF_AWAY_BEHAVIOR] == DEFAULT_AWAY_BEHAVIOR
+    assert schema_defaults[CONF_AWAY_TIMEOUT_SECONDS] == DEFAULT_AWAY_TIMEOUT_SECONDS
+    assert schema_defaults[CONF_VOLUME_RAMP_MS] == DEFAULT_VOLUME_RAMP_MS
+    assert schema_defaults[CONF_RESTORE_VOLUMES_ON_STOP] == DEFAULT_RESTORE_VOLUMES_ON_STOP
+
+    # Validation failure for player missing area
+    result_err = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_MEDIA_PLAYERS: [p1, p_no_area],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_DWELL_SECONDS: 5.0,
+            CONF_UNMAPPED_ROOM_BEHAVIOR: UNMAPPED_KEEP_LAST,
+            CONF_AWAY_BEHAVIOR: AWAY_PAUSE_AFTER_TIMEOUT,
+            CONF_AWAY_TIMEOUT_SECONDS: 120.0,
+            CONF_VOLUME_RAMP_MS: 250.0,
+            CONF_RESTORE_VOLUMES_ON_STOP: True,
+        },
+    )
+    assert result_err["type"] is FlowResultType.FORM
+    assert result_err["errors"] == {CONF_MEDIA_PLAYERS: "player_missing_area"}
+
+    # Validation failure for empty media_players
+    result_empty = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_MEDIA_PLAYERS: [],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_DWELL_SECONDS: 5.0,
+            CONF_UNMAPPED_ROOM_BEHAVIOR: UNMAPPED_KEEP_LAST,
+            CONF_AWAY_BEHAVIOR: AWAY_PAUSE_AFTER_TIMEOUT,
+            CONF_AWAY_TIMEOUT_SECONDS: 120.0,
+            CONF_VOLUME_RAMP_MS: 250.0,
+            CONF_RESTORE_VOLUMES_ON_STOP: True,
+        },
+    )
+    assert result_empty["type"] is FlowResultType.FORM
+    assert result_empty["errors"] == {CONF_MEDIA_PLAYERS: "no_players_selected"}
+
+    # Valid submission saves cleaned options and converts numeric fields to int
+    result_ok = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_MEDIA_PLAYERS: [p1, p2],
+            CONF_LOCATION_SENSOR: "sensor.drew_fusion_area",
+            CONF_PERSON_ENTITY: "person.drew",
+            CONF_DWELL_SECONDS: 7.0,
+            CONF_UNMAPPED_ROOM_BEHAVIOR: UNMAPPED_SILENCE_ALL,
+            CONF_AWAY_BEHAVIOR: AWAY_PAUSE_IMMEDIATELY,
+            CONF_AWAY_TIMEOUT_SECONDS: 60.0,
+            CONF_VOLUME_RAMP_MS: 800.0,
+            CONF_RESTORE_VOLUMES_ON_STOP: False,
+        },
+    )
+    assert result_ok["type"] is FlowResultType.CREATE_ENTRY
+    assert result_ok["data"] == {
+        CONF_MEDIA_PLAYERS: [p1, p2],
+        CONF_LOCATION_SENSOR: "sensor.drew_fusion_area",
+        CONF_PERSON_ENTITY: "person.drew",
+        CONF_DWELL_SECONDS: 7,
+        CONF_UNMAPPED_ROOM_BEHAVIOR: UNMAPPED_SILENCE_ALL,
+        CONF_AWAY_BEHAVIOR: AWAY_PAUSE_IMMEDIATELY,
+        CONF_AWAY_TIMEOUT_SECONDS: 60,
+        CONF_VOLUME_RAMP_MS: 800,
+        CONF_RESTORE_VOLUMES_ON_STOP: False,
+    }
+    assert isinstance(result_ok["data"][CONF_DWELL_SECONDS], int)
+    assert isinstance(result_ok["data"][CONF_AWAY_TIMEOUT_SECONDS], int)
+    assert isinstance(result_ok["data"][CONF_VOLUME_RAMP_MS], int)
+
+    # Re-opening options flow reflects previously saved options
+    result_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result_reopen["type"] is FlowResultType.FORM
+    reopen_defaults = {
+        key.schema: key.default() if callable(key.default) else key.description
+        for key in result_reopen["data_schema"].schema
+    }
+    assert reopen_defaults[CONF_MEDIA_PLAYERS] == [p1, p2]
+    assert reopen_defaults[CONF_LOCATION_SENSOR] == "sensor.drew_fusion_area"
+    assert reopen_defaults[CONF_DWELL_SECONDS] == 7
+    assert reopen_defaults[CONF_UNMAPPED_ROOM_BEHAVIOR] == UNMAPPED_SILENCE_ALL
+    assert reopen_defaults[CONF_AWAY_BEHAVIOR] == AWAY_PAUSE_IMMEDIATELY
+    assert reopen_defaults[CONF_AWAY_TIMEOUT_SECONDS] == 60
+    assert reopen_defaults[CONF_VOLUME_RAMP_MS] == 800
+    assert reopen_defaults[CONF_RESTORE_VOLUMES_ON_STOP] is False
+
+
+async def test_options_flow_without_person_and_clearing_person(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+) -> None:
+    """Options flow handles absent person_entity and clearing a previously set one."""
+    area = create_area(hass, "Man Cave")
+    p1 = setup_mock_media_player(hass, "manlydoot", area_id=area.id)
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+    hass.states.async_set("person.drew", "home")
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew Music",
+        data={
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [p1],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_PERSON_ENTITY: "person.drew",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    # Clear person_entity by omitting it
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result_cleared = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_MEDIA_PLAYERS: [p1],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+            CONF_DWELL_SECONDS: DEFAULT_DWELL_SECONDS,
+            CONF_UNMAPPED_ROOM_BEHAVIOR: DEFAULT_UNMAPPED_ROOM_BEHAVIOR,
+            CONF_AWAY_BEHAVIOR: DEFAULT_AWAY_BEHAVIOR,
+            CONF_AWAY_TIMEOUT_SECONDS: DEFAULT_AWAY_TIMEOUT_SECONDS,
+            CONF_VOLUME_RAMP_MS: DEFAULT_VOLUME_RAMP_MS,
+            CONF_RESTORE_VOLUMES_ON_STOP: DEFAULT_RESTORE_VOLUMES_ON_STOP,
+        },
+    )
+    assert result_cleared["type"] is FlowResultType.CREATE_ENTRY
+    assert result_cleared["data"][CONF_PERSON_ENTITY] is None
+
+    # Re-open with cleared person_entity -> suggested_value is None
+    result_reopen = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result_reopen["type"] is FlowResultType.FORM
+    person_key = next(
+        k for k in result_reopen["data_schema"].schema if k.schema == CONF_PERSON_ENTITY
+    )
+    assert person_key.description == {"suggested_value": None}

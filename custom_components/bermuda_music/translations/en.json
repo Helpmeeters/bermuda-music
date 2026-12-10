@@ -1,0 +1,102 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Helpmeet: Bermuda Music",
+        "description": "Create a virtual follow-me media player powered by Bermuda BLE room tracking.",
+        "data": {
+          "name": "Virtual player name",
+          "media_players": "Room media players",
+          "location_sensor": "Room location sensor",
+          "person_entity": "Optional person entity for Away detection"
+        },
+        "data_description": {
+          "name": "Friendly name for the virtual follow-me media player.",
+          "media_players": "Select the room speakers this virtual player controls. Each speaker must belong to a Home Assistant Area and should support grouping.",
+          "location_sensor": "Any sensor whose state or area_id/area_name attribute resolves to a Home Assistant Area (such as a Bermuda sensor.*_area, Helpmeet: Bermuda Fusion, or a custom room helper).",
+          "person_entity": "Optional person entity; when not home, Bermuda Music triggers your configured Away behavior."
+        }
+      }
+    },
+    "error": {
+      "no_players_selected": "Select at least one media player.",
+      "player_missing_area": "One or more selected media players are not assigned to a Home Assistant Area.",
+      "invalid_sensor": "The selected room location sensor could not be found."
+    },
+    "abort": {
+      "bermuda_not_installed": "Bermuda BLE Trilateration is not installed or configured. Set up Bermuda first, then add Helpmeet: Bermuda Music.",
+      "already_configured": "A Bermuda Music instance with this configuration already exists."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bermuda Music Options",
+        "description": "Adjust speakers, room tracking, dwell time, and volume transition behavior.",
+        "data": {
+          "media_players": "Room media players",
+          "location_sensor": "Room location sensor",
+          "person_entity": "Optional person entity for Away detection",
+          "dwell_seconds": "Room switch dwell time (seconds)",
+          "unmapped_room_behavior": "Unmapped room behavior",
+          "away_behavior": "Away behavior",
+          "away_timeout_seconds": "Away pause timeout (seconds)",
+          "volume_ramp_ms": "Volume transition ramp (milliseconds)",
+          "restore_volumes_on_stop": "Restore speaker volumes on stop"
+        },
+        "data_description": {
+          "media_players": "Select the room speakers this virtual player controls. Each speaker must belong to a Home Assistant Area and should support grouping.",
+          "location_sensor": "Any sensor whose state or area_id/area_name attribute resolves to a Home Assistant Area (such as a Bermuda sensor.*_area, Helpmeet: Bermuda Fusion, or a custom room helper).",
+          "person_entity": "Optional person entity; when not home, Bermuda Music triggers your configured Away behavior.",
+          "dwell_seconds": "Minimum time a new room must hold before shifting audio. Set to 0 for immediate switching.",
+          "unmapped_room_behavior": "How audio behaves when you enter a room without a configured speaker (such as a hallway).",
+          "away_behavior": "How audio behaves when you leave home.",
+          "away_timeout_seconds": "Seconds to wait before pausing playback when using Silence immediately, pause after timeout.",
+          "volume_ramp_ms": "Duration of the stepped volume fade during room transitions (0 for instant).",
+          "restore_volumes_on_stop": "Restore each speaker's pre-session volume and mute state when playback stops or the virtual player turns off."
+        }
+      }
+    },
+    "error": {
+      "no_players_selected": "Select at least one media player.",
+      "player_missing_area": "One or more selected media players are not assigned to a Home Assistant Area."
+    }
+  },
+  "selector": {
+    "unmapped_room_behavior": {
+      "options": {
+        "keep_last": "Keep playing in last active room",
+        "silence_all": "Silence all speakers"
+      }
+    },
+    "away_behavior": {
+      "options": {
+        "pause_after_timeout": "Silence immediately, pause after timeout",
+        "pause_immediately": "Pause playback immediately",
+        "silence_all": "Silence all speakers (keep playing)"
+      }
+    }
+  },
+  "entity": {
+    "media_player": {
+      "bermuda_music": {
+        "name": "Bermuda Music"
+      }
+    },
+    "sensor": {
+      "current_room": {
+        "name": "Current room"
+      }
+    }
+  },
+  "issues": {
+    "player_missing": {
+      "title": "Configured media player is missing ({player})",
+      "description": "The media player `{player}` configured for **{instance}** no longer exists in the Home Assistant entity registry. Update the instance options or restore the entity."
+    },
+    "player_no_area": {
+      "title": "Media player has no Area assigned ({player})",
+      "description": "The media player `{player}` configured for **{instance}** is not assigned to any Home Assistant Area, so Bermuda Music cannot route audio to it when you enter its room. Assign it to an Area in Home Assistant settings."
+    }
+  }
+}

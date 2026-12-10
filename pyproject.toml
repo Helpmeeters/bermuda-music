@@ -1,0 +1,32 @@
+[project]
+name = "bermuda-music"
+version = "0.1.0"
+description = "Zero-cutout follow-me virtual media players for Home Assistant powered by Bermuda BLE Trilateration."
+readme = "README.md"
+requires-python = ">=3.14"
+authors = [
+  { name = "Andrew Reutter" }
+]
+license = { text = "MIT" }
+
+[dependency-groups]
+test = [
+  "pytest-homeassistant-custom-component",
+  "ruff",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP", "W"]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+force-sort-within-sections = true
+known-first-party = ["homeassistant"]
