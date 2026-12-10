@@ -942,6 +942,7 @@ async def test_compute_room_allocations_idle_active_away_and_keep_last(
         "current_volume": 0.30,
         "available": True,
         "is_active": False,
+        "muted": False,
     }
     assert by_id[p_floor] == {
         "entity_id": p_floor,
@@ -956,6 +957,7 @@ async def test_compute_room_allocations_idle_active_away_and_keep_last(
         "current_volume": 0.20,
         "available": True,
         "is_active": False,
+        "muted": False,
     }
     assert by_id[p_kitchen]["role"] == ROLE_INACTIVE
     assert by_id[p_kitchen]["will_play"] is False
@@ -988,3 +990,145 @@ async def test_compute_room_allocations_idle_active_away_and_keep_last(
         and item["is_active"] is False
         for item in away_alloc
     )
+
+
+async def test_per_player_mute_idle_start_transition_and_reconnect(
+    hass: HomeAssistant,
+    media_player_calls: MediaPlayerCalls,
+) -> None:
+    """Muted area and floor speakers stay silent across idle, start, transitions, and reconnect."""
+    floor_1 = create_floor(hass, "Downstairs", level=1)
+    area_office = create_area(hass, "Office", floor_id=floor_1.floor_id)
+    area_kitchen = create_area(hass, "Kitchen", floor_id=floor_1.floor_id)
+
+    p_office = setup_mock_media_player(hass, "office", area_id=area_office.id, volume_level=0.35)
+    p_kitchen = setup_mock_media_player(hass, "kitchen", area_id=area_kitchen.id, volume_level=0.40)
+    p_floor = setup_mock_media_player(
+        hass,
+        "downstairs_sub",
+        volume_level=0.25,
+        state=STATE_UNAVAILABLE,
+    )
+
+    controller = VolumeController(
+        hass,
+        "entry_mute_idle",
+        [p_office, p_kitchen],
+        SpeakerOwnershipRegistry(),
+        volume_ramp_ms=0,
+        unmapped_room_behavior=UNMAPPED_KEEP_LAST,
+        floor_media_players={floor_1.floor_id: [p_floor]},
+    )
+
+    # Mute both p_office (area) and p_floor (floor) while idle
+    await controller.async_set_player_muted(p_office, True)
+    await controller.async_set_player_muted(p_floor, True)
+    assert controller.muted_players == {p_office, p_floor}
+
+    alloc = {
+        item["entity_id"]: item
+        for item in controller.compute_room_allocations(area_office.id, is_away=False)
+    }
+    assert alloc[p_office]["muted"] is True
+    assert alloc[p_office]["will_play"] is False
+    assert alloc[p_office]["is_active"] is False
+    assert alloc[p_office]["target_volume"] == 0.0
+    assert alloc[p_floor]["muted"] is True
+    assert alloc[p_floor]["will_play"] is False
+    assert alloc[p_floor]["is_active"] is False
+    assert alloc[p_floor]["target_volume"] == 0.0
+
+    # Start session in Kitchen (not muted) -> Kitchen plays, muted floor stays 0.0
+    hass.states.async_set(
+        p_floor,
+        "idle",
+        {"volume_level": 0.25, "supported_features": int(GROUPABLE_FEATURES)},
+    )
+    media_player_calls.volume_set.clear()
+    await controller.async_start_session(area_kitchen.id, fallback_volume=0.50)
+    assert controller.active_players == [p_kitchen]
+    assert _calls_for(media_player_calls.volume_set, p_kitchen)[-1].data["volume_level"] == 0.50
+    assert _calls_for(media_player_calls.volume_set, p_floor)[-1].data["volume_level"] == 0.0
+    assert _calls_for(media_player_calls.volume_set, p_office)[-1].data["volume_level"] == 0.0
+
+    # Transition to Office where both p_office and p_floor are muted -> Kitchen must silence!
+    media_player_calls.volume_set.clear()
+    active = await controller.async_transition_to_area(area_office.id)
+    assert active == []
+    assert controller.active_players == []
+    assert controller.current_area_id == area_office.id
+    assert _calls_for(media_player_calls.volume_set, p_kitchen)[-1].data["volume_level"] == 0.0
+
+    # If a muted speaker in active area reconnects mid-session, it stays at 0.0
+    hass.states.async_set(p_office, STATE_UNAVAILABLE)
+    hass.states.async_set(
+        p_office,
+        "idle",
+        {"volume_level": 0.60, "supported_features": int(GROUPABLE_FEATURES)},
+    )
+    media_player_calls.volume_set.clear()
+    await controller.async_handle_member_available(p_office)
+    assert p_office not in controller.active_players
+    assert _calls_for(media_player_calls.volume_set, p_office)[-1].data["volume_level"] == 0.0
+
+
+async def test_per_player_mute_unmute_while_playing(
+    hass: HomeAssistant,
+    media_player_calls: MediaPlayerCalls,
+) -> None:
+    """Muting/unmuting mid-session immediately drops to 0.0 or restores target volume."""
+    floor_1 = create_floor(hass, "Main", level=1)
+    area_office = create_area(hass, "Office", floor_id=floor_1.floor_id)
+    area_bedroom = create_area(hass, "Bedroom")
+
+    p_office = setup_mock_media_player(hass, "office", area_id=area_office.id, volume_level=0.35)
+    p_floor = setup_mock_media_player(hass, "main_floor", volume_level=0.20)
+    p_bedroom = setup_mock_media_player(hass, "bedroom", area_id=area_bedroom.id, volume_level=0.30)
+
+    controller = VolumeController(
+        hass,
+        "entry_mute_live",
+        [p_office, p_bedroom],
+        SpeakerOwnershipRegistry(),
+        volume_ramp_ms=0,
+        floor_media_players={floor_1.floor_id: [p_floor]},
+    )
+    controller.set_remembered_volumes({area_office.id: 0.48})
+    await controller.async_start_session(area_office.id)
+    assert controller.active_players == [p_office, p_floor]
+
+    # Mute floor player mid-session -> immediately drops to 0.0 with echo suppression
+    media_player_calls.volume_set.clear()
+    await controller.async_set_player_muted(p_floor, True)
+    assert controller.active_players == [p_office]
+    assert _calls_for(media_player_calls.volume_set, p_floor)[-1].data["volume_level"] == 0.0
+    assert controller.handle_external_volume_change(p_floor, 0.0) is None
+
+    # Mute area player mid-session -> immediately drops to 0.0
+    await controller.async_set_player_muted(p_office, True)
+    assert controller.active_players == []
+    assert _calls_for(media_player_calls.volume_set, p_office)[-1].data["volume_level"] == 0.0
+
+    # Unmuting p_bedroom (not in active Office area) keeps it out of active_players and silent
+    media_player_calls.volume_set.clear()
+    await controller.async_set_player_muted(p_bedroom, True)
+    await controller.async_set_player_muted(p_bedroom, False)
+    assert p_bedroom not in controller.active_players
+    assert _calls_for(media_player_calls.volume_set, p_bedroom) == []
+
+    # Unmuting p_floor and p_office restores them to remembered volume 0.48
+    await controller.async_set_player_muted(p_floor, False)
+    assert p_floor in controller.active_players
+    assert _calls_for(media_player_calls.volume_set, p_floor)[-1].data["volume_level"] == 0.48
+
+    await controller.async_set_player_muted(p_office, False)
+    assert p_office in controller.active_players
+    assert _calls_for(media_player_calls.volume_set, p_office)[-1].data["volume_level"] == 0.48
+
+    # Unmuting while away does not activate speakers
+    await controller.async_transition_to_area(None, is_away=True)
+    await controller.async_set_player_muted(p_office, True)
+    media_player_calls.volume_set.clear()
+    await controller.async_set_player_muted(p_office, False)
+    assert controller.active_players == []
+    assert _calls_for(media_player_calls.volume_set, p_office) == []

@@ -166,6 +166,7 @@ class VolumeController:
         self._current_area_id: str | None = None
         self._current_volume: float = DEFAULT_VOLUME_LEVEL
         self._remembered_volumes: dict[str, float] = {}
+        self._muted_players: set[str] = set()
         self._snapshots: dict[str, PlayerSnapshot] = {}
         self._echo_suppression: dict[str, tuple[float, float]] = {}
         self._ramp_task: asyncio.Task[None] | None = None
@@ -205,6 +206,15 @@ class VolumeController:
     def remembered_volumes(self) -> dict[str, float]:
         """Return a copy of the per-area remembered volume map."""
         return dict(self._remembered_volumes)
+
+    @property
+    def muted_players(self) -> set[str]:
+        """Return a copy of the per-player muted entity_id set."""
+        return set(self._muted_players)
+
+    def set_muted_players(self, players: Iterable[str]) -> None:
+        """Replace the set of muted player entity_ids."""
+        self._muted_players = {str(player) for player in players if player}
 
     @property
     def all_managed_players(self) -> list[str]:
@@ -385,8 +395,9 @@ class VolumeController:
                 if (floor := floor_reg.async_get_floor(fid)) is not None
             ]
             role = roles.get(entity_id, ROLE_INACTIVE)
-            will_play = available and role != ROLE_INACTIVE
-            is_active = self._is_active and entity_id in self._active_players
+            is_muted = entity_id in self._muted_players
+            will_play = available and role != ROLE_INACTIVE and not is_muted
+            is_active = self._is_active and entity_id in self._active_players and not is_muted
             alloc_target_vol = round(float(target_vol), 3) if will_play else 0.0
             live_vol = state.attributes.get(ATTR_MEDIA_VOLUME_LEVEL) if state else None
             current_vol = (
@@ -409,6 +420,7 @@ class VolumeController:
                     "current_volume": current_vol,
                     "available": available,
                     "is_active": is_active,
+                    "muted": is_muted,
                 }
             )
 
@@ -492,7 +504,7 @@ class VolumeController:
         active = [
             entity_id
             for entity_id in self.get_players_in_area(active_area_id)
-            if entity_id in claimed_set
+            if entity_id in claimed_set and entity_id not in self._muted_players
         ]
         leader = active[0] if active else claimed[0]
 
@@ -552,14 +564,14 @@ class VolumeController:
             await self._async_ramp_volumes(entering=[], leaving=leaving, target_volume=0.0)
             return []
 
-        target_players = [
+        raw_targets = [
             entity_id
             for entity_id in self.get_players_in_area(area_id)
             if self.is_player_available(entity_id)
             and not self._ownership.is_owned_by_other(self._entry_id, entity_id)
         ]
 
-        if not target_players:
+        if not raw_targets:
             if self._unmapped_room_behavior == UNMAPPED_KEEP_LAST:
                 return list(self._active_players)
             if self._unmapped_room_behavior == UNMAPPED_SILENCE_ALL:
@@ -570,7 +582,10 @@ class VolumeController:
                 return []
             return list(self._active_players)
 
-        self._ownership.claim(self._entry_id, target_players)
+        self._ownership.claim(self._entry_id, raw_targets)
+        target_players = [
+            entity_id for entity_id in raw_targets if entity_id not in self._muted_players
+        ]
 
         target_volume = (
             self._remembered_volumes.get(area_id, self._current_volume)
@@ -631,6 +646,57 @@ class VolumeController:
         if tasks:
             await asyncio.gather(*tasks)
 
+    async def async_set_player_muted(self, player_entity_id: str, muted: bool) -> None:
+        """Mute or unmute a managed player and apply active audio routing if needed."""
+        if muted:
+            self._muted_players.add(player_entity_id)
+        else:
+            self._muted_players.discard(player_entity_id)
+
+        if (
+            not self._is_active
+            or player_entity_id not in self.all_managed_players
+            or not self.is_player_available(player_entity_id)
+        ):
+            return
+
+        if muted:
+            if player_entity_id in self._active_players:
+                await self._cancel_ramp()
+                self._active_players = [
+                    eid for eid in self._active_players if eid != player_entity_id
+                ]
+                await self._async_ramp_volumes(
+                    entering=[],
+                    leaving=[player_entity_id],
+                    target_volume=0.0,
+                )
+            return
+
+        if self._current_area_id is None:
+            return
+        if self._ownership.is_owned_by_other(self._entry_id, player_entity_id):
+            return
+
+        target_roles = self.resolve_target_players_with_roles(self._current_area_id)
+        if player_entity_id not in target_roles:
+            return
+
+        await self._cancel_ramp()
+        self._ownership.claim(self._entry_id, [player_entity_id])
+        if player_entity_id not in self._active_players:
+            self._active_players.append(player_entity_id)
+
+        target_volume = self._remembered_volumes.get(
+            self._current_area_id,
+            self._current_volume,
+        )
+        await self._async_ramp_volumes(
+            entering=[player_entity_id],
+            leaving=[],
+            target_volume=target_volume,
+        )
+
     def handle_external_volume_change(
         self,
         entity_id: str,
@@ -683,7 +749,11 @@ class VolumeController:
                 self._grouped_players.append(entity_id)
 
         target_players = self.get_players_in_area(self._current_area_id)
-        if self._current_area_id is not None and entity_id in target_players:
+        if (
+            self._current_area_id is not None
+            and entity_id in target_players
+            and entity_id not in self._muted_players
+        ):
             if entity_id not in self._active_players:
                 self._active_players.append(entity_id)
             if self._is_player_muted(entity_id):

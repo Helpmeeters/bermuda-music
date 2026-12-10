@@ -14,6 +14,7 @@ __all__ = [
     "ATTR_DETAILS_EXPANDED",
     "ATTR_GROUPED_PLAYERS",
     "ATTR_LEADER_PLAYER",
+    "ATTR_MUTED_PLAYERS",
     "ATTR_ROOM_ALLOCATIONS",
     "AWAY_BEHAVIORS",
     "AWAY_PAUSE_AFTER_TIMEOUT",
@@ -138,6 +139,7 @@ ATTR_DETAILS_EXPANDED: Final = "details_expanded"
 ATTR_ACTIVE_PLAYERS: Final = "active_players"
 ATTR_LEADER_PLAYER: Final = "leader_player"
 ATTR_GROUPED_PLAYERS: Final = "grouped_players"
+ATTR_MUTED_PLAYERS: Final = "muted_players"
 ATTR_AWAY: Final = "away"
 ATTR_ROOM_ALLOCATIONS: Final = "room_allocations"
 

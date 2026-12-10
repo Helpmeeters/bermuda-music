@@ -20,6 +20,7 @@ from custom_components.bermuda_music.const import (
     ATTR_DETAILS_EXPANDED,
     ATTR_GROUPED_PLAYERS,
     ATTR_LEADER_PLAYER,
+    ATTR_MUTED_PLAYERS,
     ATTR_ROOM_ALLOCATIONS,
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
@@ -903,3 +904,60 @@ async def test_details_expanded_persists_across_coordinator_restart(
     restarted = hass.states.get(mp_entity_id)
     assert restarted is not None
     assert restarted.attributes[ATTR_DETAILS_EXPANDED] is False
+
+
+async def test_muted_players_attribute_and_ui_store_backwards_compat(
+    hass: HomeAssistant,
+) -> None:
+    """muted_players attribute updates immediately, persists, and preserves legacy UI store."""
+    entry, _, players, calls = await _setup_three_room_entry(hass)
+    mp_entity_id = er.async_get(hass).async_get_entity_id(
+        "media_player", DOMAIN, f"{entry.entry_id}_media_player"
+    )
+    assert mp_entity_id is not None
+
+    initial = hass.states.get(mp_entity_id)
+    assert initial is not None
+    assert initial.attributes[ATTR_MUTED_PLAYERS] == []
+
+    coordinator = hass.data[DOMAIN][DATA_COORDINATORS][entry.entry_id]
+
+    # Seed legacy store entry containing ONLY details_expanded (no muted_players key)
+    await coordinator._ui_store.async_set_details_expanded(entry.entry_id, False)
+    assert await coordinator._ui_store.async_get_muted_players(entry.entry_id) == []
+
+    # Mute office while idle
+    await coordinator.async_set_player_muted(players["office"], True)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(mp_entity_id)
+    assert state is not None
+    assert state.attributes[ATTR_MUTED_PLAYERS] == [players["office"]]
+    alloc = {a["entity_id"]: a for a in state.attributes[ATTR_ROOM_ALLOCATIONS]}
+    assert alloc[players["office"]]["muted"] is True
+    assert alloc[players["office"]]["will_play"] is False
+    assert alloc[players["office"]]["target_volume"] == 0.0
+
+    # Start session in Man Cave -> muted office speaker starts at 0.0
+    await hass.services.async_call(
+        MEDIA_PLAYER_DOMAIN, "turn_on", {"entity_id": mp_entity_id}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert _calls_for(calls.volume_set, players["office"])[-1].data["volume_level"] == 0.0
+
+    # Unmute mid-session -> office restores to session target volume
+    await coordinator.async_set_player_muted(players["office"], False)
+    await hass.async_block_till_done()
+    assert _calls_for(calls.volume_set, players["office"])[-1].data["volume_level"] == 0.30
+
+    # Mute kitchen and verify persistence + details_expanded preservation across restart
+    await coordinator.async_set_player_muted(players["kitchen"], True)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass.data[DOMAIN].pop(DATA_UI_STORE, None)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    restarted = hass.states.get(mp_entity_id)
+    assert restarted is not None
+    assert restarted.attributes[ATTR_DETAILS_EXPANDED] is False
+    assert restarted.attributes[ATTR_MUTED_PLAYERS] == [players["kitchen"]]

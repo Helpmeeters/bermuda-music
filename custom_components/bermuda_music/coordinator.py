@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 import logging
 from typing import Any
@@ -39,6 +39,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import (
     ATTR_DETAILS_EXPANDED,
+    ATTR_MUTED_PLAYERS,
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
     AWAY_SILENCE_ALL,
@@ -111,6 +112,26 @@ class UiStateStore:
             data = await self._async_ensure_loaded()
             entry_state = dict(data.get(entry_id) or {})
             entry_state[ATTR_DETAILS_EXPANDED] = bool(expanded)
+            data[entry_id] = entry_state
+            await self._store.async_save(data)
+
+    async def async_get_muted_players(self, entry_id: str) -> list[str]:
+        """Return persisted muted_players list for entry_id (defaults to [])."""
+        async with self._lock:
+            data = await self._async_ensure_loaded()
+            entry_state = data.get(entry_id)
+            if isinstance(entry_state, dict):
+                raw = entry_state.get(ATTR_MUTED_PLAYERS)
+                if isinstance(raw, list):
+                    return [str(eid) for eid in raw if isinstance(eid, str) and eid]
+            return []
+
+    async def async_set_muted_players(self, entry_id: str, muted_players: Iterable[str]) -> None:
+        """Persist muted_players list for entry_id."""
+        async with self._lock:
+            data = await self._async_ensure_loaded()
+            entry_state = dict(data.get(entry_id) or {})
+            entry_state[ATTR_MUTED_PLAYERS] = sorted({str(eid) for eid in muted_players if eid})
             data[entry_id] = entry_state
             await self._store.async_save(data)
 
@@ -204,6 +225,15 @@ class BermudaMusicCoordinator:
         )
         self._notify_listeners()
 
+    async def async_set_player_muted(self, player_entity_id: str, muted: bool) -> None:
+        """Mute or unmute a managed player, persist state, and notify listeners."""
+        await self.volume_controller.async_set_player_muted(player_entity_id, muted)
+        await self._ui_store.async_set_muted_players(
+            self.entry.entry_id,
+            self.volume_controller.muted_players,
+        )
+        self._notify_listeners()
+
     @property
     def instance_name(self) -> str:
         """Return the friendly name of this Bermuda Music instance."""
@@ -275,6 +305,8 @@ class BermudaMusicCoordinator:
         self._details_expanded = await self._ui_store.async_get_details_expanded(
             self.entry.entry_id
         )
+        muted_players = await self._ui_store.async_get_muted_players(self.entry.entry_id)
+        self.volume_controller.set_muted_players(muted_players)
         await self.volume_controller.async_recover_snapshots()
         await self.room_resolver.async_start()
 

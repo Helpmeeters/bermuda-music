@@ -3,6 +3,7 @@
 const CARD_TYPE = "bermuda-music-card";
 const DOMAIN = "bermuda_music";
 const WS_SET_DETAILS_EXPANDED = "bermuda_music/set_details_expanded";
+const WS_SET_PLAYER_MUTED = "bermuda_music/set_player_muted";
 
 const ROLE_LABELS = {
   area: "Room",
@@ -289,6 +290,10 @@ const STYLES = `
     color: var(--error-color, #db4437);
   }
 
+  .speaker-row.muted .speaker-icon {
+    color: var(--error-color, #db4437);
+  }
+
   .speaker-info {
     display: flex;
     flex-direction: column;
@@ -351,6 +356,56 @@ const STYLES = `
     flex-shrink: 0;
     background: var(--secondary-background-color, rgba(0, 0, 0, 0.06));
     background: color-mix(in srgb, var(--error-color, #db4437) 14%, transparent);
+    color: var(--error-color, #db4437);
+  }
+
+  .muted-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.35;
+    flex-shrink: 0;
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.06));
+    background: color-mix(in srgb, var(--warning-color, #ffa600) 20%, transparent);
+    color: color-mix(in srgb, var(--warning-color, #ffa600) 65%, var(--primary-text-color));
+  }
+
+  .mute-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--secondary-text-color);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .mute-btn:hover {
+    background: var(--secondary-background-color, rgba(0, 0, 0, 0.08));
+    color: var(--primary-text-color);
+  }
+
+  .mute-btn:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--primary-color);
+  }
+
+  .mute-btn--muted {
+    background: color-mix(in srgb, var(--error-color, #db4437) 14%, transparent);
+    color: var(--error-color, #db4437);
+  }
+
+  .mute-btn--muted:hover {
+    background: color-mix(in srgb, var(--error-color, #db4437) 22%, transparent);
     color: var(--error-color, #db4437);
   }
 
@@ -469,6 +524,7 @@ class BermudaMusicCard extends HTMLElement {
     this._lastConfigSig = null;
     this._lastExpanded = undefined;
     this._pendingExpanded = null;
+    this._pendingMutes = new Map();
   }
 
   static getStubConfig(hass) {
@@ -546,6 +602,7 @@ class BermudaMusicCard extends HTMLElement {
     const nextEntity = typeof config.entity === "string" ? config.entity.trim() : "";
     if (this._config && this._config.entity !== nextEntity) {
       this._pendingExpanded = null;
+      this._pendingMutes.clear();
     }
 
     this._config = {
@@ -582,7 +639,11 @@ class BermudaMusicCard extends HTMLElement {
     const allocations = Array.isArray(raw) ? raw : [];
     const visibleCount =
       this._config?.show_inactive === false
-        ? allocations.filter((item) => item?.will_play || item?.is_active).length
+        ? allocations.filter(
+            (item) =>
+              (!this._isItemMuted(item) && (item?.will_play || item?.is_active)) ||
+              (this._isItemMuted(item) && item?.role && item.role !== "inactive"),
+          ).length
         : allocations.length;
     return 4 + Math.ceil(visibleCount / 2);
   }
@@ -601,6 +662,13 @@ class BermudaMusicCard extends HTMLElement {
       return this._pendingExpanded;
     }
     return this._getServerExpanded(stateObj);
+  }
+
+  _isItemMuted(item) {
+    if (item?.entity_id && this._pendingMutes.has(item.entity_id)) {
+      return this._pendingMutes.get(item.entity_id);
+    }
+    return Boolean(item?.muted);
   }
 
   _build() {
@@ -690,6 +758,30 @@ class BermudaMusicCard extends HTMLElement {
     }
   }
 
+  async _toggleMute(playerEntityId, nextMuted) {
+    const entityId = this._config?.entity;
+    if (!playerEntityId) return;
+
+    this._pendingMutes.set(playerEntityId, nextMuted);
+    this._render(true);
+
+    if (this._hass && entityId && typeof this._hass.callWS === "function") {
+      try {
+        await this._hass.callWS({
+          type: WS_SET_PLAYER_MUTED,
+          entity_id: entityId,
+          player_entity_id: playerEntityId,
+          muted: nextMuted,
+        });
+      } catch {
+        if (this._pendingMutes.get(playerEntityId) === nextMuted) {
+          this._pendingMutes.delete(playerEntityId);
+          this._render(true);
+        }
+      }
+    }
+  }
+
   async _syncNativeCard() {
     if (!this._els) return;
     const entity = this._config?.entity || "";
@@ -755,8 +847,9 @@ class BermudaMusicCard extends HTMLElement {
 
   _createSpeakerRow(item) {
     const isAvailable = item.available !== false;
-    const willPlay = Boolean(item.will_play);
-    const pct = isAvailable ? clampPct(item.target_volume) : 0;
+    const isMuted = this._isItemMuted(item);
+    const willPlay = !isMuted && Boolean(item.will_play);
+    const pct = isAvailable && !isMuted ? clampPct(item.target_volume) : 0;
 
     const row = document.createElement("div");
     row.className = "speaker-row";
@@ -767,6 +860,9 @@ class BermudaMusicCard extends HTMLElement {
     } else {
       row.classList.add("silent");
     }
+    if (isMuted) {
+      row.classList.add("muted");
+    }
     row.setAttribute("role", "button");
     row.setAttribute("tabindex", "0");
 
@@ -775,7 +871,7 @@ class BermudaMusicCard extends HTMLElement {
 
     const icon = document.createElement("span");
     icon.className = "speaker-icon";
-    icon.innerHTML = !isAvailable
+    icon.innerHTML = !isAvailable || isMuted
       ? SVG_SPEAKER_OFF
       : willPlay
         ? SVG_SPEAKER_CABINET
@@ -797,6 +893,13 @@ class BermudaMusicCard extends HTMLElement {
       roleChip.className = "role-chip";
       roleChip.textContent = ROLE_LABELS[item.role];
       titleLine.appendChild(roleChip);
+    }
+
+    if (isMuted) {
+      const mutedBadge = document.createElement("span");
+      mutedBadge.className = "muted-badge";
+      mutedBadge.textContent = "Muted";
+      titleLine.appendChild(mutedBadge);
     }
 
     if (!isAvailable) {
@@ -833,10 +936,32 @@ class BermudaMusicCard extends HTMLElement {
     volumeGroup.appendChild(track);
     volumeGroup.appendChild(pctEl);
 
+    const entityId = item.entity_id;
+    const speakerLabel = item.name || entityId || "speaker";
+    const muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = isMuted ? "mute-btn mute-btn--muted" : "mute-btn";
+    muteBtn.setAttribute(
+      "aria-label",
+      isMuted ? `Unmute ${speakerLabel}` : `Mute ${speakerLabel}`,
+    );
+    muteBtn.setAttribute("aria-pressed", isMuted ? "true" : "false");
+    muteBtn.title = isMuted ? `Unmute ${speakerLabel}` : `Mute ${speakerLabel}`;
+    muteBtn.innerHTML = isMuted ? SVG_SPEAKER_OFF : SVG_SPEAKER_ACTIVE;
+    muteBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._toggleMute(entityId, !isMuted);
+    });
+    muteBtn.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.stopPropagation();
+      }
+    });
+
     row.appendChild(main);
     row.appendChild(volumeGroup);
+    row.appendChild(muteBtn);
 
-    const entityId = item.entity_id;
     row.addEventListener("click", () => this._openMoreInfo(entityId));
     row.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
@@ -928,13 +1053,28 @@ class BermudaMusicCard extends HTMLElement {
       ? attrs.room_allocations
       : [];
 
+    for (const item of rawAllocations) {
+      if (
+        item?.entity_id &&
+        this._pendingMutes.has(item.entity_id) &&
+        typeof item.muted === "boolean" &&
+        item.muted === this._pendingMutes.get(item.entity_id)
+      ) {
+        this._pendingMutes.delete(item.entity_id);
+      }
+    }
+
     const isActive =
       stateObj?.state === "playing" ||
       stateObj?.state === "paused" ||
-      rawAllocations.some((item) => Boolean(item?.is_active));
+      rawAllocations.some((item) => Boolean(item?.is_active) && !this._isItemMuted(item));
 
-    const activeTargets = rawAllocations.filter((item) => Boolean(item?.is_active));
-    const projectedTargets = rawAllocations.filter((item) => Boolean(item?.will_play));
+    const activeTargets = rawAllocations.filter(
+      (item) => Boolean(item?.is_active) && !this._isItemMuted(item),
+    );
+    const projectedTargets = rawAllocations.filter(
+      (item) => Boolean(item?.will_play) && !this._isItemMuted(item),
+    );
     const targetSpeakers = isAway
       ? []
       : isActive && activeTargets.length > 0
@@ -974,12 +1114,32 @@ class BermudaMusicCard extends HTMLElement {
 
     const filtered =
       this._config.show_inactive === false
-        ? rawAllocations.filter((item) => item?.will_play || item?.is_active)
+        ? rawAllocations.filter(
+            (item) =>
+              (!this._isItemMuted(item) && (item?.will_play || item?.is_active)) ||
+              (this._isItemMuted(item) && item?.role && item.role !== "inactive"),
+          )
         : rawAllocations.slice();
 
     const sorted = filtered.sort((a, b) => {
-      const scoreA = a?.will_play ? 2 : a?.is_active ? 1 : 0;
-      const scoreB = b?.will_play ? 2 : b?.is_active ? 1 : 0;
+      const mutedA = this._isItemMuted(a);
+      const mutedB = this._isItemMuted(b);
+      const scoreA =
+        !mutedA && a?.will_play
+          ? 3
+          : !mutedA && a?.is_active
+            ? 2
+            : mutedA && a?.role && a.role !== "inactive"
+              ? 1
+              : 0;
+      const scoreB =
+        !mutedB && b?.will_play
+          ? 3
+          : !mutedB && b?.is_active
+            ? 2
+            : mutedB && b?.role && b.role !== "inactive"
+              ? 1
+              : 0;
       return scoreB - scoreA;
     });
 
