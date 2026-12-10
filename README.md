@@ -23,7 +23,7 @@ Traditional follow-me automations transfer or restart playback on a new speaker 
 - **Zero-Cutout Grouped Audio** — Keeps groupable speakers (Music Assistant, Sonos, AirPlay, Squeezebox, Linkplay, etc.) synchronized and routes audio purely through volume, eliminating queue-transfer gaps.
 - **Flexible Room Sensor Support** — Point an instance at any native Bermuda area sensor (`sensor.*_area`) or a multi-device room-fusion helper — such as the companion [**Helpmeet: Bermuda Fusion**](https://github.com/Helpmeeters/bermuda-fusion) integration or a custom template helper — plus an optional `person` entity for Away detection.
 - **Per-Room Volume Memory** — Adjust volume on the virtual player (or directly on the active room's speaker) and Bermuda Music remembers that level for that room when you leave and return.
-- **Floor Media Players & Area Backup Players** — Keep whole-floor speakers active whenever you are on a given floor, and assign backup speakers for areas that do not have their own dedicated speaker.
+- **Floor Media Players & Non-audio room targets** — Keep whole-floor speakers active whenever you are on a given floor, and route non-audio rooms with a Bermuda BLE proxy to one of your standard area speakers.
 - **Bundled Bermuda Music Card** — Automatically registers `custom:bermuda-music-card`, wrapping the native Home Assistant media player with live `room_allocations` so you can see exactly which speakers will play even before hitting Play.
 - **Smart Unmapped Room & Away Handling** — Walk through a hallway without a speaker and keep audio steady, or silence/pause playback automatically when you leave home.
 - **Full Media Player Proxy** — Play, pause, stop, seek, next/previous track, shuffle, repeat, browse media, artwork, and now-playing metadata all work through the virtual `media_player` entity.
@@ -76,7 +76,7 @@ Open **Configure** on any Bermuda Music entry to access:
 
 - **General & Room Tracking** — Adjust speakers, location sensor, person entity, dwell time, unmapped room behavior, Away behavior, volume ramp, and stop volume restoration.
 - **Floor Media Players** (**Options → Floor Media Players**) — Assign one or more media players to any Home Assistant Floor. Whenever your resolved room belongs to that floor, those floor speakers stay active alongside any room or backup speakers.
-- **Area Backup Players** (**Options → Area Backup Players**) — For Home Assistant Areas without a dedicated speaker of their own, choose one of your configured room media players as a backup speaker when you are in that area.
+- **Non-audio room targets** (**Options → Non-audio room targets**) — Automatically lists only Home Assistant Areas with a Bermuda BLE proxy and no assigned speaker, allowing you to route those rooms to one of your configured area speakers.
 
 ### Bermuda Music Dashboard Card
 

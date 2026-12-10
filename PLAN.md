@@ -55,7 +55,7 @@ Each instance stores:
 | `volume_ramp_ms` | Optional (default `500`) | Optional short stepped fade (in ms, `0` for instant) when bringing a room up from `0.0` or down to `0.0`. |
 | `restore_volumes_on_stop` | Optional (default `true`) | Restore each speaker's pre-session volume and mute state when playback stops or the virtual player turns off. |
 | `floor_media_players` | Optional (Options → Floor Media Players) | Map of `floor_id` → list of `media_player` entity IDs kept active whenever the resolved area is on that floor. |
-| `area_backup_players` | Optional (Options → Area Backup Players) | Map of `area_id` → fallback `media_player` entity ID for areas without their own dedicated speaker. |
+| `area_backup_players` | Optional (Options → Non-audio room targets) | Map of `area_id` → fallback `media_player` entity ID for non-audio rooms with a Bermuda BLE proxy (areas without their own dedicated speaker). |
 
 ### Room Resolution (`room_resolver.py`)
 
@@ -201,7 +201,7 @@ bermuda-music/
 - Tag and publish `v0.1.0` on GitHub for Marketplace / HACS installation.
 
 ### Phase 6 — v0.2.0: Floor Speakers, Area Backups & Bundled Dashboard Card
-- Added **Floor Media Players** (`floor_media_players`) and **Area Backup Players** (`area_backup_players`) in the multi-step options flow (`Options → Floor Media Players`, `Options → Area Backup Players`).
+- Added **Floor Media Players** (`floor_media_players`) and **Non-audio room targets** (`area_backup_players`, filtered to rooms with a Bermuda BLE proxy and no assigned speaker in `v0.2.2`) in the multi-step options flow (`Options → Floor Media Players`, `Options → Non-audio room targets`).
 - Added live `room_allocations` and floor attributes (`current_floor_id`, `current_floor_name`) on the virtual `media_player`, computed even while idle so users can preview speaker routing before pressing Play.
 - Added `frontend.py` and `frontend/bermuda-music-card.js` (`custom:bermuda-music-card`), automatically registered at `/bermuda_music/bermuda-music-card.js` to wrap `media-control` with live speaker allocations.
 

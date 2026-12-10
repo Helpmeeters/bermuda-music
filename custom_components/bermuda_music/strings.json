@@ -36,7 +36,7 @@
         "menu_options": {
           "general": "General & Room Tracking",
           "floor_players": "Floor Media Players",
-          "area_backups": "Area Backup Players"
+          "area_backups": "Non-audio room targets"
         }
       },
       "general": {
@@ -72,8 +72,8 @@
         "data_description": {}
       },
       "area_backups": {
-        "title": "Area Backup Players",
-        "description": "For Home Assistant Areas without their own room speaker, optionally choose one of your configured room media players to play when you are in that area.",
+        "title": "Non-audio room targets",
+        "description": "Only Home Assistant Areas with a Bermuda BLE proxy and no assigned speaker are listed, allowing you to route those rooms to one of your standard area speakers.{status_message}",
         "data": {},
         "data_description": {}
       }

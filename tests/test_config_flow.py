@@ -5,12 +5,17 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.bermuda_music.config_flow import OPTIONS_MENU_OPTIONS
+from custom_components.bermuda_music.config_flow import (
+    OPTIONS_MENU_OPTIONS,
+    async_get_bermuda_proxy_area_ids,
+)
 from custom_components.bermuda_music.const import (
     AWAY_PAUSE_AFTER_TIMEOUT,
     AWAY_PAUSE_IMMEDIATELY,
@@ -42,6 +47,7 @@ from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
 
 from .conftest import GROUPABLE_FEATURES, create_area, create_floor, setup_mock_media_player
 
@@ -349,7 +355,7 @@ async def test_options_flow_defaults_save_and_validation(
     assert menu["menu_options"] == {
         "general": "General & Room Tracking",
         "floor_players": "Floor Media Players",
-        "area_backups": "Area Backup Players",
+        "area_backups": "Non-audio room targets",
     }
 
     result = await hass.config_entries.options.async_configure(
@@ -530,6 +536,14 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
     man_cave = create_area(hass, "Man Cave", floor_id=floor_down.floor_id)
     kitchen = create_area(hass, "Kitchen", floor_id=floor_down.floor_id)
     hallway = create_area(hass, "Hallway", floor_id=floor_up.floor_id)
+    closet = create_area(hass, "Closet", floor_id=floor_up.floor_id)
+
+    bermuda_entry.runtime_data = SimpleNamespace(
+        scanners={
+            "cave_proxy": SimpleNamespace(area_id=man_cave.id),
+            "hallway_proxy": SimpleNamespace(area_id=hallway.id),
+        }
+    )
 
     p_cave = setup_mock_media_player(
         hass, "manlydoot", name="Man Cave Speaker", area_id=man_cave.id
@@ -588,7 +602,7 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
     assert floor_suggested[floor_down.name] == {"suggested_value": [p_floor_down]}
     assert floor_suggested[floor_up.name] == {"suggested_value": []}
 
-    # 2. Configure area_backups -> only Hallway (unmapped area) appears, with p_cave/p_kitchen
+    # 2. Configure area_backups -> only Hallway (non-audio BLE proxy area) appears
     menu2 = await hass.config_entries.options.async_init(entry.entry_id)
     backup_form = await hass.config_entries.options.async_configure(
         menu2["flow_id"],
@@ -596,10 +610,12 @@ async def test_options_flow_floor_players_and_area_backups_preserve_options(
     )
     assert backup_form["type"] is FlowResultType.FORM
     assert backup_form["step_id"] == "area_backups"
+    assert backup_form["description_placeholders"] == {"status_message": ""}
     backup_keys = [k.schema for k in backup_form["data_schema"].schema]
     assert backup_keys == [hallway.name]
     assert man_cave.name not in backup_keys
     assert kitchen.name not in backup_keys
+    assert closet.name not in backup_keys
 
     backup_selector = backup_form["data_schema"].schema[
         next(k for k in backup_form["data_schema"].schema)
@@ -754,3 +770,216 @@ def test_duplicate_floor_and_area_labels_are_disambiguated() -> None:
         ("Bathroom (bath_2)", "bath_2"),
         ("Den", "den"),
     ]
+
+
+async def test_async_get_bermuda_proxy_area_ids_via_bluetooth_scanners(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bluetooth scanner MACs resolve via CONNECTION_BLUETOOTH and CONNECTION_NETWORK_MAC."""
+    hallway = create_area(hass, "Hallway")
+    garage = create_area(hass, "Garage")
+    _orphan_area = create_area(hass, "Unassigned")
+
+    bt_entry = MockConfigEntry(domain="bluetooth", title="BT Proxy 1")
+    bt_entry.add_to_hass(hass)
+    esp_entry = MockConfigEntry(domain="esphome", title="ESP Proxy 2")
+    esp_entry.add_to_hass(hass)
+
+    dev_reg = dr.async_get(hass)
+    dev_bt = dev_reg.async_get_or_create(
+        config_entry_id=bt_entry.entry_id,
+        connections={(dr.CONNECTION_BLUETOOTH, "18:74:2E:E3:39:5E")},
+        name="Hallway Proxy",
+    )
+    dev_reg.async_update_device(dev_bt.id, area_id=hallway.id)
+
+    dev_esp = dev_reg.async_get_or_create(
+        config_entry_id=esp_entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "56:43:61:ee:47:25")},
+        name="Garage Proxy",
+    )
+    dev_reg.async_update_device(dev_esp.id, area_id=garage.id)
+
+    dev_reg.async_get_or_create(
+        config_entry_id=bt_entry.entry_id,
+        connections={(dr.CONNECTION_BLUETOOTH, "AA:BB:CC:DD:EE:FF")},
+        name="No Area Proxy",
+    )
+
+    fake_bt = SimpleNamespace(
+        async_current_scanners=lambda _hass: [
+            SimpleNamespace(source="18:74:2e:e3:39:5e", name="Hallway Proxy"),
+            SimpleNamespace(source="56:43:61:EE:47:25", name="Garage Proxy"),
+            SimpleNamespace(source="AA:BB:CC:DD:EE:FF", name="No Area Proxy"),
+        ]
+    )
+    monkeypatch.setitem(sys.modules, "homeassistant.components.bluetooth", fake_bt)
+
+    assert async_get_bermuda_proxy_area_ids(hass) == {hallway.id, garage.id}
+
+
+async def test_async_get_bermuda_proxy_area_ids_via_bermuda_coordinator(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bermuda coordinator scanners on runtime_data and hass.data resolve proxy areas."""
+    foyer = create_area(hass, "Foyer")
+    mudroom = create_area(hass, "Mudroom")
+    porch = create_area(hass, "Porch")
+
+    dev_reg = dr.async_get(hass)
+    mudroom_dev = dev_reg.async_get_or_create(
+        config_entry_id=bermuda_entry.entry_id,
+        identifiers={(BERMUDA_DOMAIN, "mudroom_proxy")},
+        name="Mudroom Proxy",
+    )
+    dev_reg.async_update_device(mudroom_dev.id, area_id=mudroom.id)
+
+    bermuda_entry.runtime_data = SimpleNamespace(
+        scanners={
+            "foyer": SimpleNamespace(area_id=foyer.id),
+            "mudroom": SimpleNamespace(area_id=None, device_id=mudroom_dev.id),
+        }
+    )
+    hass.data[BERMUDA_DOMAIN] = {
+        bermuda_entry.entry_id: SimpleNamespace(
+            coordinator=SimpleNamespace(
+                scanners=[SimpleNamespace(area_id=porch.id)],
+            )
+        )
+    }
+
+    fake_bt = SimpleNamespace(async_current_scanners=lambda _hass: [])
+    monkeypatch.setitem(sys.modules, "homeassistant.components.bluetooth", fake_bt)
+
+    assert async_get_bermuda_proxy_area_ids(hass) == {foyer.id, mudroom.id, porch.id}
+
+
+async def test_area_backups_filters_only_non_audio_proxy_areas_and_preserves_existing(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only non-audio BLE proxy rooms (plus any existing unmapped backup) are shown."""
+    man_cave = create_area(hass, "Man Cave")
+    hallway = create_area(hass, "Hallway")
+    closet = create_area(hass, "Closet")
+    patio = create_area(hass, "Patio")
+
+    p_cave = setup_mock_media_player(
+        hass, "manlydoot", name="Man Cave Speaker", area_id=man_cave.id
+    )
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    # Bluetooth scanners exist in Man Cave and Hallway; none in Closet or Patio
+    bt_entry = MockConfigEntry(domain="bluetooth", title="BT Scanners")
+    bt_entry.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    d_cave = dev_reg.async_get_or_create(
+        config_entry_id=bt_entry.entry_id,
+        connections={(dr.CONNECTION_BLUETOOTH, "BE:CE:D1:DC:71:16")},
+        name="Manlydoot Proxy",
+    )
+    dev_reg.async_update_device(d_cave.id, area_id=man_cave.id)
+    d_hall = dev_reg.async_get_or_create(
+        config_entry_id=bt_entry.entry_id,
+        connections={(dr.CONNECTION_BLUETOOTH, "40:B4:CD:73:CC:D7")},
+        name="Hallway Proxy",
+    )
+    dev_reg.async_update_device(d_hall.id, area_id=hallway.id)
+
+    fake_bt = SimpleNamespace(
+        async_current_scanners=lambda _hass: [
+            SimpleNamespace(source="BE:CE:D1:DC:71:16"),
+            SimpleNamespace(source="40:B4:CD:73:CC:D7"),
+        ]
+    )
+    monkeypatch.setitem(sys.modules, "homeassistant.components.bluetooth", fake_bt)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew Music",
+        data={
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [p_cave],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+        options={
+            CONF_DWELL_SECONDS: 4,
+            CONF_AREA_BACKUP_PLAYERS: {patio.id: p_cave},
+        },
+    )
+    entry.add_to_hass(hass)
+
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    form = await hass.config_entries.options.async_configure(
+        menu["flow_id"],
+        {"next_step_id": "area_backups"},
+    )
+    assert form["type"] is FlowResultType.FORM
+    assert form["step_id"] == "area_backups"
+    assert form["description_placeholders"] == {"status_message": ""}
+    keys = [k.schema for k in form["data_schema"].schema]
+    assert keys == [hallway.name, patio.name]
+    assert man_cave.name not in keys
+    assert closet.name not in keys
+
+
+async def test_area_backups_empty_when_all_proxy_rooms_have_speakers(
+    hass: HomeAssistant,
+    bermuda_entry: MockConfigEntry,
+    mock_setup_entry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When all BLE proxy rooms already have speakers, show clear message and preserve options."""
+    man_cave = create_area(hass, "Man Cave")
+    _closet = create_area(hass, "Closet")  # no speaker, no BLE proxy -> excluded
+
+    p_cave = setup_mock_media_player(hass, "manlydoot", area_id=man_cave.id)
+    p_floor = setup_mock_media_player(hass, "whole_home")
+    hass.states.async_set("sensor.drew_current_area", "Man Cave")
+
+    bermuda_entry.runtime_data = SimpleNamespace(
+        scanners={"cave_proxy": SimpleNamespace(area_id=man_cave.id)}
+    )
+    fake_bt = SimpleNamespace(async_current_scanners=lambda _hass: [])
+    monkeypatch.setitem(sys.modules, "homeassistant.components.bluetooth", fake_bt)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Drew Music",
+        data={
+            CONF_NAME: "Drew Music",
+            CONF_MEDIA_PLAYERS: [p_cave],
+            CONF_LOCATION_SENSOR: "sensor.drew_current_area",
+        },
+        options={
+            CONF_DWELL_SECONDS: 7,
+            CONF_FLOOR_MEDIA_PLAYERS: {"downstairs": [p_floor]},
+        },
+    )
+    entry.add_to_hass(hass)
+
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    form = await hass.config_entries.options.async_configure(
+        menu["flow_id"],
+        {"next_step_id": "area_backups"},
+    )
+    assert form["type"] is FlowResultType.FORM
+    assert form["step_id"] == "area_backups"
+    assert form["data_schema"].schema == {}
+    assert (
+        "All Bermuda BLE proxy rooms already have an assigned speaker"
+        in form["description_placeholders"]["status_message"]
+    )
+
+    done = await hass.config_entries.options.async_configure(form["flow_id"], {})
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert done["data"] == {
+        CONF_DWELL_SECONDS: 7,
+        CONF_FLOOR_MEDIA_PLAYERS: {"downstairs": [p_floor]},
+    }

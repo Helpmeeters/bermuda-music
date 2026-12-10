@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Mapping
 import logging
 from typing import Any
 
@@ -36,6 +37,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
     TextSelector,
 )
+from homeassistant.util import slugify
 
 from .const import (
     AWAY_BEHAVIORS,
@@ -68,7 +70,7 @@ _LOGGER = logging.getLogger(__name__)
 OPTIONS_MENU_OPTIONS: dict[str, str] = {
     "general": "General & Room Tracking",
     "floor_players": "Floor Media Players",
-    "area_backups": "Area Backup Players",
+    "area_backups": "Non-audio room targets",
 }
 
 
@@ -97,6 +99,135 @@ def _is_bermuda_available(hass: HomeAssistant) -> bool:
     return BERMUDA_DOMAIN in hass.config.components or bool(
         hass.config_entries.async_entries(BERMUDA_DOMAIN)
     )
+
+
+def _get_bluetooth_scanners(hass: HomeAssistant) -> list[Any]:
+    """Return active Home Assistant Bluetooth scanners, or [] if unavailable."""
+    try:
+        from homeassistant.components import bluetooth
+    except Exception:
+        return []
+    try:
+        return list(bluetooth.async_current_scanners(hass))
+    except Exception:
+        return []
+
+
+def _lookup_device_areas_by_mac(
+    dev_reg: dr.DeviceRegistry,
+    source: str,
+) -> set[str]:
+    """Resolve Home Assistant Area IDs for devices matching a scanner MAC address."""
+    raw = source.strip()
+    if not raw:
+        return set()
+
+    formatted = dr.format_mac(raw)
+    mac_variants = {raw, formatted, formatted.lower(), formatted.upper()}
+    connections = {
+        (conn_type, mac)
+        for mac in mac_variants
+        for conn_type in (dr.CONNECTION_BLUETOOTH, dr.CONNECTION_NETWORK_MAC)
+    }
+
+    if hasattr(dev_reg, "async_get_devices"):
+        devices = dev_reg.async_get_devices(connections=connections)
+    else:
+        devices = [
+            dev
+            for conn in connections
+            if (dev := dev_reg.async_get_device(connections={conn})) is not None
+        ]
+
+    return {device.area_id for device in devices if device.area_id}
+
+
+@callback
+def async_get_bermuda_proxy_area_ids(hass: HomeAssistant) -> set[str]:
+    """Return Home Assistant Area IDs that contain a Bermuda BLE proxy scanner."""
+    proxy_area_ids: set[str] = set()
+    dev_reg = dr.async_get(hass)
+    scanner_sources: set[str] = set()
+
+    # Strategy 1: Live Bermuda coordinator / runtime_data scanners
+    coordinator_candidates: list[Any] = []
+    for entry in hass.config_entries.async_entries(BERMUDA_DOMAIN):
+        runtime_data = getattr(entry, "runtime_data", None)
+        if runtime_data is not None:
+            coordinator_candidates.append(runtime_data)
+            inner_coord = getattr(runtime_data, "coordinator", None)
+            if inner_coord is not None:
+                coordinator_candidates.append(inner_coord)
+
+    domain_data = hass.data.get(BERMUDA_DOMAIN)
+    if isinstance(domain_data, Mapping):
+        for val in domain_data.values():
+            coordinator_candidates.append(val)
+            inner_coord = getattr(val, "coordinator", None)
+            if inner_coord is not None:
+                coordinator_candidates.append(inner_coord)
+    elif domain_data is not None:
+        coordinator_candidates.append(domain_data)
+
+    for candidate in coordinator_candidates:
+        scanners = getattr(candidate, "scanners", None)
+        if scanners is None:
+            continue
+        scanner_objs = scanners.values() if isinstance(scanners, Mapping) else scanners
+        if not isinstance(scanner_objs, Iterable) or isinstance(scanner_objs, (str, bytes)):
+            continue
+        for scanner in scanner_objs:
+            if isinstance(scanner, Mapping):
+                area_id = scanner.get("area_id")
+                device_id = scanner.get("device_id")
+                source = scanner.get("source")
+            else:
+                area_id = getattr(scanner, "area_id", None)
+                device_id = getattr(scanner, "device_id", None)
+                source = getattr(scanner, "source", None)
+
+            if isinstance(area_id, str) and area_id:
+                proxy_area_ids.add(area_id)
+            elif isinstance(device_id, str) and device_id:
+                device = dev_reg.async_get(device_id)
+                if device is not None and device.area_id:
+                    proxy_area_ids.add(device.area_id)
+            if isinstance(source, str) and source.strip():
+                scanner_sources.add(source.strip())
+
+    # Strategy 2: Home Assistant Bluetooth component active scanners
+    for bt_scanner in _get_bluetooth_scanners(hass):
+        source = getattr(bt_scanner, "source", None)
+        if isinstance(source, str) and source.strip():
+            scanner_sources.add(source.strip())
+
+    for source in scanner_sources:
+        proxy_area_ids.update(_lookup_device_areas_by_mac(dev_reg, source))
+
+    # Strategy 3: Fallback via Bermuda *_distance_to_<scanner> entities if 1 & 2 found none
+    if not proxy_area_ids:
+        ent_reg = er.async_get(hass)
+        scanner_slugs: set[str] = set()
+        for ent in ent_reg.entities.values():
+            if ent.platform != BERMUDA_DOMAIN:
+                continue
+            for candidate_str in (ent.entity_id, ent.unique_id or ""):
+                if (
+                    "_distance_to_" in candidate_str
+                    and "_unfiltered_distance_to_" not in candidate_str
+                ):
+                    slug_part = candidate_str.split("_distance_to_", 1)[1].strip()
+                    if slug_part:
+                        scanner_slugs.add(slug_part)
+        if scanner_slugs:
+            for device in dev_reg.devices.values():
+                if not device.area_id:
+                    continue
+                device_name = device.name_by_user or device.name or ""
+                if device_name and slugify(device_name) in scanner_slugs:
+                    proxy_area_ids.add(device.area_id)
+
+    return proxy_area_ids
 
 
 def _resolve_player_area(hass: HomeAssistant, entity_id: str) -> str | None:
@@ -435,31 +566,34 @@ class BermudaMusicOptionsFlow(OptionsFlow):
     async def async_step_area_backups(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Assign optional backup speakers for areas without a direct speaker."""
+        """Assign optional target speakers for non-audio Bermuda BLE proxy rooms."""
         effective = self._effective_options()
         configured_players: list[str] = list(effective.get(CONF_MEDIA_PLAYERS, []))
         configured_set = set(configured_players)
-        mapped_area_ids = {
+        covered_area_ids = {
             area_id
             for eid in configured_players
             if (area_id := _resolve_player_area(self.hass, eid)) is not None
         }
 
-        unmapped_areas = sorted(
-            (
-                area
-                for area in ar.async_get(self.hass).async_list_areas()
-                if area.id not in mapped_area_ids
-            ),
-            key=lambda a: a.name.lower(),
-        )
-        area_pairs = _build_area_label_pairs(unmapped_areas)
+        proxy_area_ids = async_get_bermuda_proxy_area_ids(self.hass)
 
         existing_backups: dict[str, str] = (
             dict(effective.get(CONF_AREA_BACKUP_PLAYERS, {}))
             if isinstance(effective.get(CONF_AREA_BACKUP_PLAYERS), dict)
             else {}
         )
+
+        non_audio_proxy_areas = sorted(
+            (
+                area
+                for area in ar.async_get(self.hass).async_list_areas()
+                if area.id not in covered_area_ids
+                and (area.id in proxy_area_ids or area.id in existing_backups)
+            ),
+            key=lambda a: a.name.lower(),
+        )
+        area_pairs = _build_area_label_pairs(non_audio_proxy_areas)
 
         player_options = [
             SelectOptionDict(value=eid, label=_player_label(self.hass, eid))
@@ -495,7 +629,19 @@ class BermudaMusicOptionsFlow(OptionsFlow):
                 cleaned.pop(CONF_AREA_BACKUP_PLAYERS, None)
             return self.async_create_entry(title="", data=cleaned)
 
+        if not non_audio_proxy_areas:
+            if proxy_area_ids:
+                status_message = (
+                    "\n\nAll Bermuda BLE proxy rooms already have an assigned speaker — "
+                    "there are no non-audio proxy rooms to configure."
+                )
+            else:
+                status_message = "\n\nNo non-audio rooms with a Bermuda BLE proxy were detected."
+        else:
+            status_message = ""
+
         return self.async_show_form(
             step_id="area_backups",
             data_schema=vol.Schema(fields),
+            description_placeholders={"status_message": status_message},
         )
