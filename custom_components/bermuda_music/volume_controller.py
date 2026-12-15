@@ -556,6 +556,7 @@ class VolumeController:
 
         await self._cancel_ramp()
         await self._async_verify_group_membership()
+        await self._async_enforce_mutes()
 
         if is_away:
             leaving = self._collect_leaving_players(target_players=[])
@@ -650,32 +651,19 @@ class VolumeController:
         """Mute or unmute a managed player and apply active audio routing if needed."""
         if muted:
             self._muted_players.add(player_entity_id)
-        else:
-            self._muted_players.discard(player_entity_id)
+            if player_entity_id in self._active_players:
+                self._active_players.remove(player_entity_id)
+            await self.async_enforce_player_mute(player_entity_id)
+            return
 
+        self._muted_players.discard(player_entity_id)
         if (
             not self._is_active
             or player_entity_id not in self.all_managed_players
             or not self.is_player_available(player_entity_id)
+            or self._current_area_id is None
+            or self._ownership.is_owned_by_other(self._entry_id, player_entity_id)
         ):
-            return
-
-        if muted:
-            if player_entity_id in self._active_players:
-                await self._cancel_ramp()
-                self._active_players = [
-                    eid for eid in self._active_players if eid != player_entity_id
-                ]
-                await self._async_ramp_volumes(
-                    entering=[],
-                    leaving=[player_entity_id],
-                    target_volume=0.0,
-                )
-            return
-
-        if self._current_area_id is None:
-            return
-        if self._ownership.is_owned_by_other(self._entry_id, player_entity_id):
             return
 
         target_roles = self.resolve_target_players_with_roles(self._current_area_id)
@@ -696,6 +684,23 @@ class VolumeController:
             leaving=[],
             target_volume=target_volume,
         )
+
+    async def async_enforce_player_mute(self, entity_id: str) -> None:
+        """Recheck session ownership and mute intent when a correction runs."""
+        if (
+            self._is_active
+            and entity_id in self._muted_players
+            and self._ownership.owner_of(entity_id) == self._entry_id
+            and self.is_player_available(entity_id)
+        ):
+            await self._async_set_volume(entity_id, 0.0)
+
+    async def _async_enforce_mutes(self) -> None:
+        """Grouping can restore volume before the player's reported state catches up."""
+        if self._muted_players:
+            await asyncio.gather(
+                *(self.async_enforce_player_mute(eid) for eid in self._muted_players)
+            )
 
     def handle_external_volume_change(
         self,
@@ -748,12 +753,12 @@ class VolumeController:
             if entity_id not in self._grouped_players:
                 self._grouped_players.append(entity_id)
 
+        await self._async_enforce_mutes()
+        if entity_id in self._muted_players:
+            return
+
         target_players = self.get_players_in_area(self._current_area_id)
-        if (
-            self._current_area_id is not None
-            and entity_id in target_players
-            and entity_id not in self._muted_players
-        ):
+        if self._current_area_id is not None and entity_id in target_players:
             if entity_id not in self._active_players:
                 self._active_players.append(entity_id)
             if self._is_player_muted(entity_id):
@@ -806,6 +811,7 @@ class VolumeController:
             for entity_id in self._active_players
             if entity_id != old_leader and self.is_player_available(entity_id)
         ]
+        await self._async_enforce_mutes()
         return new_leader
 
     async def async_end_session(self, *, stop_leader: bool = True) -> None:
@@ -835,6 +841,8 @@ class VolumeController:
                         blocking=True,
                     )
 
+        # Restored volumes are not drift, even for speakers muted on the card.
+        self._is_active = False
         if self._restore_volumes_on_stop:
             for entity_id, snapshot in self._snapshots.items():
                 if self.is_player_available(entity_id):
@@ -843,7 +851,6 @@ class VolumeController:
         self._ownership.release(self._entry_id)
         await self._async_clear_snapshots()
 
-        self._is_active = False
         self._leader_player = None
         self._active_players = []
         self._grouped_players = []
@@ -985,6 +992,9 @@ class VolumeController:
 
     async def _async_set_volume(self, entity_id: str, volume_level: float) -> None:
         """Set player volume_level and record echo suppression."""
+        # A card mute can arrive mid-crossfade. Let the other speakers finish.
+        if self._is_active and entity_id in self._muted_players and volume_level > 0:
+            return
         clamped = _clamp_volume(volume_level)
         self._echo_suppression[entity_id] = (
             clamped,

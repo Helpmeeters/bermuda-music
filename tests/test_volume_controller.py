@@ -378,6 +378,18 @@ async def test_transition_stepped_crossfade_and_cancellation(
     assert _calls_for(media_player_calls.volume_set, p_c)[-1].data["volume_level"] == 0.6
     assert _calls_for(media_player_calls.volume_set, p_b)[-1].data["volume_level"] == 0.0
 
+    # Muting a speaker mid-fade must not let later steps raise it or strand the other room.
+    media_player_calls.volume_set.clear()
+    controller.update_options(volume_ramp_ms=200)
+    transition = asyncio.create_task(controller.async_transition_to_area(area_a.id))
+    async with asyncio.timeout(1):
+        while not _calls_for(media_player_calls.volume_set, p_a):
+            await asyncio.sleep(0)
+    await controller.async_set_player_muted(p_a, True)
+    assert await transition == []
+    assert _calls_for(media_player_calls.volume_set, p_a)[-1].data["volume_level"] == 0.0
+    assert _calls_for(media_player_calls.volume_set, p_c)[-1].data["volume_level"] == 0.0
+
 
 async def test_unmapped_room_and_away_behaviors(
     hass: HomeAssistant,
@@ -619,6 +631,13 @@ async def test_multi_instance_speaker_contention(
     assert await ctrl_2.async_start_session(area_a.id) == p_other
     assert ctrl_2.grouped_players == [p_other]
     assert ctrl_2.active_players == []
+
+    # A mute in the second session cannot silence the first session's speaker.
+    media_player_calls.volume_set.clear()
+    await ctrl_2.async_set_player_muted(p_shared, True)
+    await ctrl_2.async_transition_to_area(area_b.id)
+    assert not _calls_for(media_player_calls.volume_set, p_shared)
+    await ctrl_2.async_set_player_muted(p_shared, False)
 
     # Ending ctrl_1 releases p_shared so ctrl_2 can pick it up on reconnect/transition
     await ctrl_1.async_end_session()
@@ -1072,6 +1091,57 @@ async def test_per_player_mute_idle_start_transition_and_reconnect(
     assert _calls_for(media_player_calls.volume_set, p_office)[-1].data["volume_level"] == 0.0
 
 
+async def test_muted_floor_speaker_on_room_change_and_regroup(
+    hass: HomeAssistant, media_player_calls: MediaPlayerCalls
+) -> None:
+    """Reassert silence even if the group restores volume without a state update."""
+    floor = create_floor(hass, "Main")
+    kitchen = create_area(hass, "Kitchen", floor_id=floor.floor_id)
+    bedroom = create_area(hass, "Master Bedroom", floor_id=floor.floor_id)
+    source = setup_mock_media_player(hass, "yummydoot", area_id=kitchen.id)
+    target = setup_mock_media_player(hass, "sleepydoot", area_id=bedroom.id)
+    house = setup_mock_media_player(hass, "house_audio", volume_level=0.0)
+    controller = VolumeController(
+        hass,
+        "entry_mute_regroup",
+        [source, target],
+        SpeakerOwnershipRegistry(),
+        floor_media_players={floor.floor_id: [house]},
+        volume_ramp_ms=0,
+    )
+    await controller.async_set_player_muted(house, True)
+    await controller.async_start_session(kitchen.id)
+    media_player_calls.volume_set.clear()
+    media_player_calls.join.clear()
+    hass.states.async_set(
+        source,
+        "playing",
+        {**hass.states.get(source).attributes, "group_members": [source, target]},
+    )
+    assert await controller.async_transition_to_area(bedroom.id) == [target]
+    assert media_player_calls.join[0].data["group_members"] == [house]
+    assert _calls_for(media_player_calls.volume_set, source)[-1].data["volume_level"] == 0.0
+    assert _calls_for(media_player_calls.volume_set, target)[-1].data["volume_level"] == 0.4
+    assert _calls_for(media_player_calls.volume_set, house)[-1].data["volume_level"] == 0.0
+
+    # A normal transition without regrouping should enforce the same mute.
+    hass.states.async_set(
+        source,
+        "playing",
+        {**hass.states.get(source).attributes, "group_members": [source, target, house]},
+    )
+    media_player_calls.volume_set.clear()
+    assert await controller.async_transition_to_area(kitchen.id) == [source]
+    assert _calls_for(media_player_calls.volume_set, house)[-1].data["volume_level"] == 0.0
+
+    # The floor speaker can lead the rebuilt group without becoming audible.
+    media_player_calls.volume_set.clear()
+    hass.states.async_set(source, STATE_UNAVAILABLE)
+    assert await controller.async_handle_leader_unavailable() == house
+    assert house not in controller.active_players
+    assert _calls_for(media_player_calls.volume_set, house)[-1].data["volume_level"] == 0.0
+
+
 async def test_per_player_mute_unmute_while_playing(
     hass: HomeAssistant,
     media_player_calls: MediaPlayerCalls,
@@ -1109,9 +1179,11 @@ async def test_per_player_mute_unmute_while_playing(
     assert controller.active_players == []
     assert _calls_for(media_player_calls.volume_set, p_office)[-1].data["volume_level"] == 0.0
 
-    # Unmuting p_bedroom (not in active Office area) keeps it out of active_players and silent
+    # Muting a grouped, inactive speaker enforces silence; unmuting it doesn't raise volume.
     media_player_calls.volume_set.clear()
     await controller.async_set_player_muted(p_bedroom, True)
+    assert _calls_for(media_player_calls.volume_set, p_bedroom)[-1].data["volume_level"] == 0.0
+    media_player_calls.volume_set.clear()
     await controller.async_set_player_muted(p_bedroom, False)
     assert p_bedroom not in controller.active_players
     assert _calls_for(media_player_calls.volume_set, p_bedroom) == []

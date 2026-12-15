@@ -509,13 +509,21 @@ class BermudaMusicCoordinator:
                     else None
                 )
                 if new_vol is not None and new_vol != old_vol:
-                    changed = self.volume_controller.handle_external_volume_change(
-                        entity_id,
-                        float(new_vol),
-                    )
-                    if changed is not None:
-                        self._notify_listeners()
-                        return
+                    volume = float(new_vol)
+                    # Even a change within the normal echo tolerance can be audible.
+                    if volume > 0 and entity_id in self.volume_controller.muted_players:
+                        self.entry.async_create_task(
+                            self.hass,
+                            self.volume_controller.async_enforce_player_mute(entity_id),
+                            name="bermuda_music_enforce_mute",
+                        )
+                    else:
+                        changed = self.volume_controller.handle_external_volume_change(
+                            entity_id, volume
+                        )
+                        if changed is not None:
+                            self._notify_listeners()
+                            return
 
             if entity_id == self.volume_controller.leader_player:
                 self._notify_listeners()
