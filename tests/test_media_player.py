@@ -906,6 +906,42 @@ async def test_details_expanded_persists_across_coordinator_restart(
     assert restarted.attributes[ATTR_DETAILS_EXPANDED] is False
 
 
+async def test_muted_speaker_volume_drift_and_session_restore(hass: HomeAssistant) -> None:
+    """A grouped card-muted speaker must stay silent without affecting room memory."""
+    entry, _, players, calls = await _setup_three_room_entry(hass)
+    coordinator = hass.data[DOMAIN][DATA_COORDINATORS][entry.entry_id]
+    muted = players["office"]
+    hass.states.async_set("sensor.drew_current_area", "Kitchen Austin")
+    await hass.async_block_till_done()
+    await coordinator.async_set_player_muted(muted, True)
+    await coordinator.async_start_session()
+    await hass.async_block_till_done()
+    assert coordinator.volume_controller.active_players == [players["kitchen"]]
+
+    hass.states.async_set("sensor.drew_current_area", "Master Bedroom")
+    await hass.async_block_till_done()
+    assert coordinator.volume_controller.active_players == [players["bedroom"]]
+
+    # Even a small increase within the normal volume echo tolerance is audible.
+    for level in (0.35, 0.01):
+        calls.volume_set.clear()
+        await hass.services.async_call(
+            MEDIA_PLAYER_DOMAIN,
+            "volume_set",
+            {"entity_id": muted, ATTR_MEDIA_VOLUME_LEVEL: level},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+        assert [c.data[ATTR_MEDIA_VOLUME_LEVEL] for c in calls.volume_set] == [level, 0.0]
+        assert hass.states.get(muted).attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.0
+        assert coordinator.volume_controller.current_volume == 0.50
+        assert coordinator.volume_controller.remembered_volumes == {}
+
+    await coordinator.async_end_session()
+    await hass.async_block_till_done()
+    assert hass.states.get(muted).attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.30
+
+
 async def test_muted_players_attribute_and_ui_store_backwards_compat(
     hass: HomeAssistant,
 ) -> None:

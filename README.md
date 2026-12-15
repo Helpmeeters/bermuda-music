@@ -84,6 +84,8 @@ Bermuda Music automatically registers the custom Lovelace card `type: custom:ber
 
 It wraps the native Home Assistant `media-control` card with a clickable active/projected speaker summary bar (showing the current speaker(s), room/floor, status, and target volume) that expands or collapses the live room-allocation panel—persisted server-side across reloads—with per-speaker mute/unmute buttons for any room, floor, or backup speaker driven by the player's `room_allocations`, `muted_players`, and `details_expanded` attributes so you can see and control where audio will play even before hitting **Play**.
 
+Muting a speaker on the card keeps it in the group at volume `0`. During playback, Bermuda Music resets that volume to `0` after room changes, regrouping, or an unexpected volume increase. The mute preference persists across sessions, but it doesn't control the speaker when Bermuda Music is off.
+
 Example YAML:
 
 ```yaml
